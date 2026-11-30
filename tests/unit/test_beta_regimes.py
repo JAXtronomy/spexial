@@ -7,6 +7,8 @@ so the two files run on separate workers under ``--dist=loadfile``: together
 they were one serialized ~20-minute file.
 """
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import mpmath as mp
@@ -1188,3 +1190,23 @@ def test_a_eq_1_keeps_a_strong_a_strong():
     got = sp.incomplete_beta(a, -8.0, 0.5)
     assert not got.weak_type
     assert got.dtype == sp.incomplete_beta(near, -8.0, 0.5).dtype
+
+
+@pytest.mark.parametrize("b", [-1e-160, 1e-200])
+def test_b_gradient_at_a_tiny_b(b):
+    """REGRESSION: reverse-mode d/db was `nan` for 0 < |b| < 1.5e-154.
+
+    The w = 0 term's quotient was formed on every lane, and its derivative in
+    ``s`` overflowed for a tiny ``b`` even where the `where` discarded it.
+    """
+    f = lambda bb: sp.incomplete_beta(2.0, bb, jnp.asarray([0.3, 0.7])).sum()
+    np.testing.assert_allclose(jax.grad(f)(b), jax.jacfwd(f)(b), rtol=1e-12)
+
+
+def test_integer_z_without_x64_does_not_warn():
+    """REGRESSION: integer ``z`` asked for float64 with x64 off, and JAX warned."""
+    with jax.enable_x64(new_val=False), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for a in (1.0, 2.0, 12.0):
+            got = sp.incomplete_beta(a, 1.5, jnp.asarray([0, 1]))
+            assert got.dtype == jnp.float32
