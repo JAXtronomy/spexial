@@ -1205,8 +1205,15 @@ def test_b_gradient_at_a_tiny_b(b):
 
 def test_integer_z_without_x64_does_not_warn():
     """REGRESSION: integer ``z`` asked for float64 with x64 off, and JAX warned."""
-    with jax.enable_x64(new_val=False), warnings.catch_warnings():
-        warnings.simplefilter("error")
-        for a in (1.0, 2.0, 12.0):
-            got = sp.incomplete_beta(a, 1.5, jnp.asarray([0, 1]))
-            assert got.dtype == jnp.float32
+    # `jax.config.update`, not `jax.enable_x64`: the oldest supported jax has
+    # no such context manager.
+    x64 = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", False)  # noqa: FBT003
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for a in (1.0, 2.0, 12.0):
+                got = sp.incomplete_beta(a, 1.5, jnp.asarray([0, 1]))
+                assert got.dtype == jnp.float32
+    finally:
+        jax.config.update("jax_enable_x64", x64)
