@@ -415,9 +415,9 @@ def _a_eq_1_ref(b, z, n=0):
 
 
 @pytest.mark.parametrize("side", [-1, 1])
-@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("n", [1, 2, 3])
 def test_a_eq_1_higher_b_derivatives_across_the_series_band(side, n):
-    """The 2nd and 3rd ``b``-derivatives are right on both sides of the band.
+    """The first three ``b``-derivatives are right on both sides of the band.
 
     The direct quotient's derivatives cancel as ``|x| -> 0``; `_EXPRL_BAND` is
     where they are still accurate, within the 1e-12 asserted here. Narrowed to

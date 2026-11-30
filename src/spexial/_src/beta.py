@@ -318,7 +318,10 @@ def _expand_parts(
     near = near_coeff * near_w0_m * delta * _expm1_over(-near_s * delta)
     if w0_factor is not None:
         near = w0_factor * near
-    near_at_0 = near_coeff * near_w0_m / jnp.where(near_s == 0, 1.0, near_s)
+    # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows
+    # this quotient's derivative, and the `where` turns its zero cotangent into
+    # `0 * inf = nan` in the b-gradient.
+    near_at_0 = near_coeff * near_w0_m / jnp.where(at_0 & (near_s > 0), near_s, 1.0)
     return log_scale, total + jnp.where(at_0, near_at_0, near)
 
 
@@ -1173,7 +1176,7 @@ def _promote(
     """
     z = jnp.asarray(z)
     if not jnp.issubdtype(z.dtype, jnp.inexact):
-        z = z.astype(jnp.promote_types(z.dtype, float))
+        z = z.astype(jnp.result_type(float))  # the default float, x64 or not
     dtype = jnp.result_type(a, b, z)
     if dtype != z.dtype:
         z = z.astype(dtype)
