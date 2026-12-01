@@ -1217,3 +1217,19 @@ def test_integer_z_without_x64_does_not_warn():
                 assert got.dtype == jnp.float32
     finally:
         jax.config.update("jax_enable_x64", x64)
+
+
+@pytest.mark.parametrize(("b", "z"), [(-2.0, [0.3, 1.0]), (-1e4, [0.9])])
+def test_a_eq_1_parameter_gradient_is_zero_where_the_value_is_inf(b, z):
+    """REGRESSION: at ``a == 1`` an ``inf`` lane made the reverse b-gradient `nan`.
+
+    Past the float range the closed form's exponential overflowed, and its two
+    infinite paths cancelled to `nan` where every other path gives 0. ``z = 1``
+    with ``b <= 0`` is the pole; ``b = -1e4`` at ``z = 0.9`` is an overflow.
+    """
+    z = jnp.asarray(z)
+    f = lambda bb: sp.incomplete_beta(1.0, bb, z).sum()
+    assert jnp.isinf(sp.incomplete_beta(1.0, b, z)).any()
+    rev, fwd = jax.grad(f)(b), jax.jacfwd(f)(b)
+    assert np.isfinite(rev)
+    np.testing.assert_allclose(rev, fwd, rtol=1e-12)

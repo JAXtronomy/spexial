@@ -41,9 +41,9 @@ def _release_compiled_programs():
 
     Many unit tests compile large programs of their own -- every branch of a
     four-way `switch`, often with derivatives -- and JAX keeps them all for the
-    session: one process peaked at 5.9 GB, and four ``--dist=loadfile``
+    session: one process peaked at several GB, and four ``--dist=loadfile``
     workers on a 16 GB CI runner were enough for it to be killed mid-run.
-    Clearing after every test held the peak to 1.9 GB but nearly doubled the
+    Clearing after every test held the peak well below that but nearly doubled the
     file's runtime, by recompiling programs that later tests reuse; clearing
     only past the limit keeps that reuse until memory is the problem.
     """

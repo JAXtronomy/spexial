@@ -57,10 +57,9 @@ from .custom_types import AnyArray, AnyArrayLike, ScalarLike
 _NTERMS = 64
 """Series length. Both series below converge like 2^-k, so this is ~1e-19.
 
-Not worth trimming: measured over a in [0.2, 8], b in [-2.5, 6] and z up to
-1 - 1e-8, dropping to 48 terms costs about an order of magnitude of accuracy
-at moderate `a`, and 40 breaks the 1e-11 the tests assert, to
-save a fraction of a loop that `_UNROLL` already cut four-fold. Above
+Not worth trimming: over a in [0.2, 8], b in [-2.5, 6] and z up to 1 - 1e-8,
+fewer terms cost accuracy at moderate `a` and 40 breaks the 1e-11 the tests
+assert, to save a fraction of a loop that `_UNROLL` already shortened. Above
 a ~ 16 the error stops improving with term count at all -- it is cancellation
 between large alternating terms, not truncation -- so more terms would not
 help there either.
@@ -69,9 +68,10 @@ help there either.
 _UNROLL = 16
 """How far to unroll the series loops.
 
-Worth 4x: at 1e5 points the small-z series goes 10.0 ms -> 2.5 ms, for +0.1 s
-of compile time. Full unrolling (64) buys a further 15% for 2x the compile,
-and a trace-time Python loop is no faster than this while compiling worse.
+Unrolling several-fold makes the small-z series several times faster for a
+small cost in compile time. Full unrolling (64) buys little more for a much
+longer compile, and a trace-time Python loop is no faster while compiling
+worse.
 """
 
 _NEAR = 0.5
@@ -214,7 +214,7 @@ def _expand_from(
 
     The sum is carried divided by a scale and multiplied back at the end. For
     `_large_z` (:math:`-5 \le b \le 10`, :math:`w_0 = 1/2`, in float32 or
-    float64, since `_series` promotes half precision) the scale is the scalar
+    float64, since `_half_up` upcasts half precision) the scale is the scalar
     :math:`w_0^b`. With ``wide_b`` (`_split_at`, for `_large_a` and
     `_negative_b`, where :math:`b` is unbounded below) it is per point, the
     larger of :math:`w_0^b` and :math:`w^b`, so that every term is at most 1 and
@@ -333,8 +333,8 @@ Both series expand :math:`(1-t)^{b-1}` binomially, and its coefficients
 :math:`z = 1/2` the sum is a near-total cancellation. Over :math:`a \le 8` the
 series is still accurate at :math:`b = 10`
 (`test_continuous_across_the_large_b_switch` holds it to the continued fraction
-there at rtol :math:`10^{-13}`), loses about half its digits by :math:`b = 30`,
-and all of them by 100. The continued fraction is accurate from :math:`b = 0.1` up
+there at rtol :math:`10^{-13}`), and loses digits steadily above that. The
+continued fraction is accurate from :math:`b = 0.1` up
 (tested to rtol :math:`10^{-12}` from :math:`b = 0.1` at large ``a`` in
 `test_large_a_matches_mpmath`, and above :math:`b = 10` in
 `test_large_b_matches_mpmath`), so the switch can sit wherever the series is
@@ -347,8 +347,8 @@ _CF_UNROLL = 1
 A traced ``a`` or ``b`` goes through a `lax.switch`, which compiles every
 branch, so this is compiled whenever either is traced, whatever the values
 (a concrete pair compiles only its own branch). Unrolled 16-fold it made a
-second ``b``-derivative take 200 s to compile for no runtime gain (measured
-39 vs 41 ms at 1e5 points); unrolled once, 11 s.
+second ``b``-derivative take minutes to compile for no runtime gain; unrolled
+once, seconds.
 """
 
 _CF_STEPS = 64
@@ -510,11 +510,10 @@ r"""Above this ``a``, the series give way to `_large_b` or `_large_a`.
 `_large_z` expands :math:`(1-u)^{a-1}` over :math:`u \in [w, 1/2]`, and its
 coefficients :math:`(1-a)_m/m!` cancel just as :math:`(1-b)_k/k!` do for
 large :math:`b`. Over :math:`b \in [-5, 10]`, the series' range below the
-switch, its worst error sits just above the :math:`z = 1/2` seam: below
-:math:`10^{-11}` at :math:`a = 8`, about :math:`10^{-8}` at 16, about
-:math:`10^{-4}` at 24, and wrong from about 50. (Below :math:`b = -5` it is
-`_negative_b`'s range: there the series is around :math:`10^{-11}` off at
-:math:`b = -10` and wrong by percents at :math:`b = -50`.)
+switch, its worst error sits just above the :math:`z = 1/2` seam: it
+holds :math:`10^{-11}` at :math:`a = 8` and loses digits steadily above that.
+(Below :math:`b = -5` it is `_negative_b`'s range: there the series also loses
+digits steadily as :math:`b` falls.)
 """
 
 _CF_A_B_MIN = 0.1
@@ -552,12 +551,11 @@ def _large_a(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     :math:`b \in [-50, 0.1)` and :math:`z` to :math:`1 - 10^{-12}`
     (`test_large_a_small_b`), and to :math:`2\times10^{-13}` just above the
     split for :math:`b` down to -381.57 (`test_large_a_just_above_the_split`),
-    where the series was about 9% off at :math:`(24, -50, 1/2)` and wrong by
-    orders of magnitude at 100.
+    where the series loses its digits.
 
     At :math:`z = 1` with :math:`b \le 0` the integral diverges: the pole is
-    returned as ``inf``, with the expansion handed a harmless ``w`` there. At
-    :math:`z = 0` the term is a genuine zero, guarded as in `_large_b`.
+    returned as ``inf``. At :math:`z = 0` the term is a genuine zero, guarded as
+    in `_large_b`.
     """
     # Arrays, weakly typed when ``a`` is a Python scalar, so `z` sets the dtype.
     # The result does not depend on where the split sits, so it carries no
@@ -580,9 +578,7 @@ r"""Below this ``b`` (for ``a`` up to `_CF_A_FROM`), `_negative_b` replaces the 
 :math:`|b| z \lesssim 10`. Over :math:`a \in [0.5, 8]` the series is still
 accurate at :math:`b = -5` (`test_continuous_across_the_negative_b_switch`
 holds it to the continued fraction there at rtol :math:`10^{-13}`); its worst
-error, just above :math:`z = 1/2`, is around :math:`10^{-11}` at -10, about
-half the digits by -20, wrong by percents at -50, and no correct digits by
--200.
+error, just above :math:`z = 1/2`, grows steadily as :math:`b` falls.
 """
 
 _NEG_B_STEPS = 128
@@ -819,17 +815,26 @@ def _incomplete_beta_impl(
 
     The arguments are already promoted (`_promote`).
     """
-    z = jnp.asarray(z)
-    method = (_series, _large_b, _large_a, _negative_b)[branch]
-    if jnp.dtype(z.dtype).itemsize < 4:
-        # Half precision has too few bits for Lentz's recurrence or the series'
-        # cancellations (8% off at (4, 9.5, 0.9) in float16), and too little
-        # range for `_large_z`'s rescale (nan at (2, -5)): work in float32 and
-        # round the result once.
-        f32 = jnp.float32
-        out = method(jnp.asarray(a, f32), jnp.asarray(b, f32), z.astype(f32))
-        return out.astype(z.dtype)  # type: ignore[no-any-return]
-    return method(a, b, z)  # type: ignore[no-any-return]
+    return (_series, _large_b, _large_a, _negative_b)[branch](a, b, jnp.asarray(z))  # type: ignore[no-any-return]
+
+
+def _half_up(
+    fn: Callable[..., AnyArray], /, *params: ScalarLike, z: AnyArray
+) -> AnyArray:
+    """``fn(*params, z)``, in float32 and rounded once if ``z`` is half precision.
+
+    Half precision has too few bits for Lentz's recurrence or the series'
+    cancellations (8% off at (4, 9.5, 0.9) in float16), and too little range
+    for `_large_z`'s rescale (nan at (2, -5)), and the closed form at ``a == 1``
+    was 4% off in bfloat16 at (-10, 0.6). Done once, outside the custom JVPs,
+    so every rule below sees float32 primals and the cast differentiates as
+    itself. Python floats stay weak.
+    """
+    if jnp.dtype(z.dtype).itemsize >= 4:
+        return fn(*params, z)
+    f32 = jnp.float32
+    up = [p if isinstance(p, float) else jnp.asarray(p, f32) for p in params]
+    return fn(*up, z.astype(f32)).astype(z.dtype)  # type: ignore[no-any-return]
 
 
 _EXPRL_BAND = 0.5
@@ -918,7 +923,14 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     # since x >= 1/2.
     negative = b < 0
     abs_b = jnp.abs(b_far)
-    far_negative = jnp.exp(x_far - jnp.log(abs_b)) - 1.0 / abs_b
+    # Past the float range the value is `inf`, and the exponent is handed a
+    # harmless 0 there: `exp` overflowing would give the b-gradient `inf - inf`,
+    # `nan`, where every other path gives 0 on an `inf` lane.
+    log_value = x_far - jnp.log(abs_b)
+    over = log_value > float(np.log(jnp.finfo(z.dtype).max))
+    far_negative = jnp.where(
+        over, jnp.inf, jnp.exp(jnp.where(over, 0.0, log_value)) - 1.0 / abs_b
+    )
     far_positive = (1.0 - jnp.exp(jnp.where(negative, 0.0, x_far))) / b_far
     far = jnp.where(negative, far_negative, far_positive)
     x_near = jnp.where(near, x, 0.0)
@@ -1051,12 +1063,13 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
     :math:`10^{-12}` for :math:`b \in (10, 100]` and for :math:`a \in [12, 50]`
     with :math:`b \ge 0.1`, :math:`5 \times 10^{-13}` for
     :math:`a \in [12, 100]` with :math:`b \in [-50, 0.1)`,
-    :math:`2 \times 10^{-12}` for :math:`a \le 8` with
-    :math:`b \in [-1100, -5.5]`, and :math:`10^{-11}` for :math:`b` up to
-    :math:`10^4`, beyond which rounding grows like :math:`b\,\epsilon`. In the
-    series regime they assert :math:`10^{-11}`, about how closely the two
-    series meet at :math:`z = 1/2`. The full table is in the
-    accuracy-and-domains reference page.
+    :math:`2 \times 10^{-12}` for :math:`a \in [0.01, 8]` with
+    :math:`b \in [-1100, -5.5]` (below :math:`a = 0.01` the accuracy at very
+    negative :math:`b` falls as :math:`a \to 0`), and :math:`10^{-11}` for
+    :math:`b` up to :math:`10^4`, beyond which rounding grows like
+    :math:`b\,\epsilon`. In the series regime they assert :math:`10^{-11}`,
+    about how closely the two series meet at :math:`z = 1/2`. The full table is
+    in the accuracy-and-domains reference page.
 
     The :math:`z`-derivative is supplied by a `jax.custom_jvp` and is exact and
     O(1) -- by Leibniz it is just the integrand at the endpoint,
@@ -1122,22 +1135,17 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
         a, b, z = _promote(a, b, z)
         if not isinstance(a, float) and not a.weak_type:
             z = z.astype(z.dtype)  # a strong `a` makes the result strong, as elsewhere
-        out_dtype = z.dtype
-        if jnp.dtype(out_dtype).itemsize < 4:
-            # Half precision in float32, rounded once, as on the other paths:
-            # in bfloat16 the closed form was 4% off at (-10, 0.6).
-            f32 = jnp.float32
-            b32 = b if isinstance(b, float) else jnp.asarray(b, f32)
-            return _a_eq_1_core(b32, z.astype(f32)).astype(out_dtype)
-        return _a_eq_1_core(b, z)
+        return _half_up(_a_eq_1_core, b, z=z)
     # The branch is chosen from the arguments as given -- before the promotion
     # below, whose `jnp` ops would turn a literal into a staged value under an
     # enclosing `jit` and so lose the static choice.
     branch = _branch(a, b)
     a, b, z = _promote(a, b, z)
-    if branch != _EITHER:
-        return _incomplete_beta_core(a, b, z, branch)
-    return _dispatch(a, b, z)
+    if branch == _EITHER:
+        return _half_up(_dispatch, a, b, z=z)
+    return _half_up(
+        lambda aa, bb, zz: _incomplete_beta_core(aa, bb, zz, branch), a, b, z=z
+    )
 
 
 def _dispatch(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
@@ -1261,10 +1269,9 @@ def _incomplete_beta_jvp(
     # every branch emit the same set of residuals, zero-filling the others', so
     # the series branch would allocate the continued fraction's per-step carries
     # (64 x the points) just to discard them. Checkpointed, its residuals are
-    # its inputs. Measured on the a/b gradient at 1e5 points, b = 1.5: 63 -> 46
-    # ms (main, with no branching: 40), and the second-derivative compile 4.9 ->
-    # 3.4 s. Only this `jvp`: checkpointing the whole core also recomputed the
-    # primal in a z-gradient, 4.3 -> 5.6 ms for `value_and_grad`.
+    # its inputs. That makes the a/b gradient faster and the second-derivative
+    # compile shorter. Only this `jvp`: checkpointing the whole core also
+    # recomputed the primal in a z-gradient.
     a_zero, b_zero = isinstance(a_dot, SymbolicZero), isinstance(b_dot, SymbolicZero)
     if a_zero and b_zero:
         # Through the custom JVP itself, not the implementation: differentiated
@@ -1304,19 +1311,15 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     ``b``-derivative keeps full precision as ``z -> 0`` (GH-68). At ``z = 0`` and
     ``z = 1`` `_pow` takes over, whose derivatives are exact at a zero base
     (GH-73). Each side is handed exponents of 0 where it is not selected, so
-    neither puts an ``inf`` under the other's mask. Half precision is evaluated
-    in float32 and rounded once: at float16 ``z = 0.95``, ``(1-z)^-4`` alone is
-    past float16's range while the derivative is not.
+    neither puts an ``inf`` under the other's mask. Half precision arrives
+    already in float32 (`_half_up`): at float16 ``z = 0.95``, ``(1-z)^-4`` alone
+    is past float16's range while the derivative is not.
     """
     z = jnp.asarray(z)
-    if jnp.dtype(z.dtype).itemsize < 4:
-        f32 = jnp.float32
-        return _integrand(  # type: ignore[no-any-return]
-            jnp.asarray(a, f32), jnp.asarray(b, f32), z.astype(f32)
-        ).astype(z.dtype)
     # Concrete a and b keep the plain product of powers where it is safe, as
     # its constant exponents XLA simplifies (to z * rsqrt(1 - z) at (2, 1.5)):
-    # the exponential costs 13x the flops of that z-gradient. Safe means either
+    # the exponential costs several times the flops of that z-gradient. Safe
+    # means either
     # exponents of one sign -- both factors <= 1, or both >= 1, so a factor
     # leaves the float range only where the product does too -- or exponents
     # too small for a factor to leave it where the other differs from 1: the
