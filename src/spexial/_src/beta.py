@@ -82,8 +82,8 @@ At most one step ``m`` has ``|b + m| < 1/2``. Its term,
 scan, in a form with no cancellation for any ``s`` or dtype. Every other step
 has ``|s| >= 1/2``, where the direct quotient loses nothing worth counting.
 An earlier band of 1e-3, with an expansion in ``s`` inside it, left
-``1e-3 <= |s| < ~0.1`` to the direct form: 5.8e-12 at ``a = 50, b = -0.999``,
-and 3.5e-4 in float32.
+``1e-3 <= |s| < ~0.1`` to the direct form, which lost digits there, most in
+float32.
 """
 
 _EXPRL_COEFFS = tuple(1.0 / math.factorial(k + 1) for k in reversed(range(18)))
@@ -356,7 +356,7 @@ r"""Double steps of the continued fraction (each an even and an odd term).
 
 The slowest case is the reflected fraction -- large first parameter -- just
 above its switch point, at small ``a``: at :math:`a = 0.1, b = 10^3` it is
-about :math:`10^{-11}` off at 32 steps and still short of rounding at 48; at 64
+still short of rounding at 32 and 48 steps; at 64
 it is within the :math:`2\times10^{-14}` that
 `test_continued_fraction_converged_near_x0` asserts, and more steps change
 nothing. What remains is rounding, growing like :math:`b\,\epsilon`: tested to
@@ -443,6 +443,11 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     :math:`B(a, b, z) = B(a, b) - B(b, a, 1-z)`, where it converges for the
     swapped arguments. One fraction per point, with the arguments swapped where
     reflected; the complete :math:`B(a, b)` comes from `_complete_beta`.
+
+    Known limit: where the value is near the bottom of the float range, the
+    reverse-mode :math:`a`- and :math:`b`-gradients lose several digits (the
+    value and forward mode do not), most likely to subnormal intermediates in
+    the transposed recurrence. It is documented, not fixed.
 
     Each term is :math:`\exp(\log(\text{front}) + \log(h / p))`, with
     :math:`p` the fraction's first parameter: the front factor
@@ -585,9 +590,9 @@ _NEG_B_STEPS = 128
 """Double steps of the continued fraction in `_negative_b`.
 
 At very negative ``b`` and small ``a`` the fraction converges more slowly than
-in `_large_b`: at ``a = 0.5, b = -1100``, 64 steps leave 5e-9 at ``z = 0.3``
-and 2.4e-5 at ``z = 0.45``. 128 converge there, and 256 change nothing;
-`test_very_negative_b` covers ``a = 0.5, b = -1100`` at rtol 2e-12.
+in `_large_b`: at ``a = 0.5, b = -1100``, 64 steps are visibly short of
+converged. 128 converge there, and 256 change nothing; `test_very_negative_b`
+covers ``a = 0.5, b = -1100`` at rtol 2e-12.
 """
 
 
@@ -686,26 +691,15 @@ def _exp_of_log_term_jvp(
     finite = log_value <= log_max
     root = jnp.exp(jnp.where(finite, log_value, 0.0) / 2.0)
 
-    def lane(
-        primal: AnyArrayLike, tangent: AnyArrayLike, /
-    ) -> tuple[AnyArray, AnyArray]:
-        # Per lane, so that each lane's tangent can be scaled by its own root;
-        # in the dtype the primal computation gives it, which for a weak
-        # (Python) parameter is the other arguments', so that a float32 root
-        # cannot meet a float64 primal (a `TypeError` in `jax.jvp`).
-        p = primal + jnp.zeros_like(log_value)
-        return p, (tangent * root).astype(p.dtype)
-
-    a_l, a_t = lane(a, a_dot)
-    b_l, b_t = lane(b, b_dot)
-    pairs = jax.tree.map(lane, xs, xs_dot)
-    xs_l = jax.tree.map(lambda _, pt: pt[0], xs, pairs)
-    xs_t = jax.tree.map(lambda _, pt: pt[1], xs, pairs)
-    _, log_dot = jax.jvp(
-        lambda aa, bb, xx: _log_of(*parts(aa, bb, xx)),
-        (a_l, b_l, xs_l),
-        (a_t, b_t, xs_t),
+    # Per lane, so that each lane's tangent can be scaled by its own root; in
+    # the dtype the primal computation gives it, which for a weak (Python)
+    # parameter is the other arguments', so that a float32 root cannot meet a
+    # float64 primal (a `TypeError` in `jax.jvp`).
+    lifted = jax.tree.map(lambda p: p + jnp.zeros_like(log_value), (a, b, xs))
+    scaled = jax.tree.map(
+        lambda p, t: (t * root).astype(p.dtype), lifted, (a_dot, b_dot, xs_dot)
     )
+    _, log_dot = jax.jvp(lambda aa, bb, xx: _log_of(*parts(aa, bb, xx)), lifted, scaled)
     tangent = jnp.where(finite, root * log_dot, 0.0)
     return _value_of(log_scale, mant), tangent.astype(log_value.dtype)
 
@@ -823,12 +817,12 @@ def _half_up(
 ) -> AnyArray:
     """``fn(*params, z)``, in float32 and rounded once if ``z`` is half precision.
 
-    Half precision has too few bits for Lentz's recurrence or the series'
-    cancellations (8% off at (4, 9.5, 0.9) in float16), and too little range
-    for `_large_z`'s rescale (nan at (2, -5)), and the closed form at ``a == 1``
-    was 4% off in bfloat16 at (-10, 0.6). Done once, outside the custom JVPs,
-    so every rule below sees float32 primals and the cast differentiates as
-    itself. Python floats stay weak.
+    Half precision has too few bits for Lentz's recurrence, the series'
+    cancellations or the closed form at ``a == 1``, and too little range for
+    `_large_z`'s rescale (`test_half_precision` and `test_a_eq_1_half_precision`
+    pin the results). Done once, outside the custom JVPs, so every rule below
+    sees float32 primals and the cast differentiates as itself. Python floats
+    stay weak, which keeps their compiled graph small.
     """
     if jnp.dtype(z.dtype).itemsize >= 4:
         return fn(*params, z)
@@ -850,18 +844,17 @@ derivatives cancel.
 _LOG1P_UPTO = 0.3
 """Below this ``z``, `_log1m` uses ``log1p(-z)``; above it, ``log(1 - z)``.
 
-XLA's CPU ``log1p`` is off by up to ~240 ulp (2.7e-14) for arguments in
-``(-0.42, -0.3)``, and the closed form multiplies that by ``|b L|``. From
-``z = 0.3`` up, ``1 - z`` is exact to within half an ulp, and `_log1m` adds
-back that half ulp, so ``log`` of it is good to about 1 ulp; below, ``log1p``
-is. Either way about 2 ulp. (In float32 the
-switch buys nothing -- there ``log1p`` is the better of the two, 1.6 against
-2.6 ulp on that band -- but costs nothing either.)
+XLA's CPU ``log1p`` is off by hundreds of ulp for arguments in
+``(-0.42, -0.3)``, and the closed form multiplies that by ``|b L|``
+(`test_a_eq_1_in_the_log1p_band`). From ``z = 0.3`` up, ``1 - z`` is exact to
+within half an ulp, and `_log1m` adds back that half ulp, so ``log`` of it is
+good to a few ulp; below, ``log1p`` is. In float32 the switch buys nothing,
+since ``log1p`` is the better of the two there, but costs nothing either.
 """
 
 
 def _log1m(z: AnyArray, /) -> AnyArray:
-    """``log(1 - z)`` to about 2 ulp, ``-inf`` at ``z = 1``; see `_LOG1P_UPTO`."""
+    """``log(1 - z)`` to a few ulp, ``-inf`` at ``z = 1``; see `_LOG1P_UPTO`."""
     small = z <= _LOG1P_UPTO
     # Double `where`: each side only ever sees arguments it is accurate and finite
     # on, so neither puts a non-finite derivative under the other's mask.
@@ -925,13 +918,21 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     abs_b = jnp.abs(b_far)
     # Past the float range the value is `inf`, and the exponent is handed a
     # harmless 0 there: `exp` overflowing would give the b-gradient `inf - inf`,
-    # `nan`, where every other path gives 0 on an `inf` lane.
+    # `nan`, where every other path gives 0 on an `inf` lane. Tested by the
+    # overflow itself, not by a threshold: in float32 the rounded `log(max)` is
+    # one value above where `exp` overflows. Masked quotients take a harmless
+    # divisor as well, since at z = 1 even a tiny `b` reaches this branch and
+    # the derivative of `1 / b` overflows.
     log_value = x_far - jnp.log(abs_b)
-    over = log_value > float(np.log(jnp.finfo(z.dtype).max))
+    over = jnp.isinf(jnp.exp(jax.lax.stop_gradient(log_value)))
     far_negative = jnp.where(
-        over, jnp.inf, jnp.exp(jnp.where(over, 0.0, log_value)) - 1.0 / abs_b
+        over,
+        jnp.inf,
+        jnp.exp(jnp.where(over, 0.0, log_value)) - 1.0 / jnp.where(over, 1.0, abs_b),
     )
-    far_positive = (1.0 - jnp.exp(jnp.where(negative, 0.0, x_far))) / b_far
+    far_positive = (1.0 - jnp.exp(jnp.where(negative, 0.0, x_far))) / jnp.where(
+        negative, 1.0, b_far
+    )
     far = jnp.where(negative, far_negative, far_positive)
     x_near = jnp.where(near, x, 0.0)
     series = _EXPRL_COEFFS[0]

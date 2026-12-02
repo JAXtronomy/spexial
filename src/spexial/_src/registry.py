@@ -499,7 +499,7 @@ _ROWS: Final = (
             "over. The custom JVP is the "
             "strongest case in this table: by Leibniz the z-derivative is just "
             "the integrand at the endpoint, so it is exact and O(1) against 64 "
-            "terms -- 143x faster on 70x less residual. `custom_jvp` rather "
+            "terms, which is faster and leaves less residual. `custom_jvp` rather "
             "than `custom_vjp` so `jacfwd(jacrev(...))` still composes. "
             "Contributed from `galax`."
         ),

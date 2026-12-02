@@ -1233,3 +1233,53 @@ def test_a_eq_1_parameter_gradient_is_zero_where_the_value_is_inf(b, z):
     rev, fwd = jax.grad(f)(b), jax.jacfwd(f)(b)
     assert np.isfinite(rev)
     np.testing.assert_allclose(rev, fwd, rtol=1e-12)
+
+
+def test_a_eq_1_float32_gradient_at_the_overflow_threshold():
+    """REGRESSION: one float32 exponent, 88.72283935546875, was not marked `inf`.
+
+    It is the rounded ``log(max)``, which is above where `exp` overflows, so a
+    comparison with it let the exponential overflow and the b-gradient be `nan`.
+    ``z`` is the float32 value whose exponent at ``b = -300`` is exactly that.
+    """
+    z = jnp.float32(0.2700326144695282)
+    b = jnp.float32(-300.0)
+    f = lambda bb: sp.incomplete_beta(1.0, bb, z)
+    assert jnp.isinf(f(b))
+    assert jax.grad(f)(b) == 0
+    assert jax.jacfwd(f)(b) == 0
+
+
+def test_a_eq_1_b_gradient_at_a_tiny_negative_b_with_a_pole_lane():
+    """REGRESSION: a tiny negative ``b`` with a ``z = 1`` lane gave a `nan` gradient.
+
+    At ``z = 1`` even a tiny ``b`` reaches the far branch, whose masked ``1 / b``
+    has a derivative that overflows, and the reverse b-gradient was `nan`.
+    """
+    b = -1e-160
+    z = jnp.asarray([0.3, 1.0])
+    f = lambda bb: sp.incomplete_beta(1.0, bb, z)[0]
+    g = lambda bb: sp.incomplete_beta(1.0, bb, z).sum()
+    np.testing.assert_allclose(jax.grad(f)(b), jax.jacfwd(f)(b), rtol=1e-12)
+    np.testing.assert_allclose(jax.grad(g)(b), jax.jacfwd(f)(b), rtol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [jnp.bfloat16, jnp.float16])
+def test_half_precision_through_the_traced_branch_dispatch(dtype):
+    """Half precision with traced ``a`` and ``b``, as under `jit` with weak args.
+
+    `_half_up` wraps the dispatch too; without it the traced weak parameters keep
+    the half-precision dtype and the series loses its digits.
+    """
+    z = jnp.asarray([0.3, 0.9], dtype)
+    f = jax.jit(sp.incomplete_beta)
+    got = np.asarray(f(4.0, 9.5, z), np.float32)
+    expect = np.asarray(
+        sp.incomplete_beta(4.0, 9.5, jnp.asarray([0.3, 0.9], jnp.float32)), np.float32
+    )
+    np.testing.assert_allclose(got, expect, rtol=3e-2)
+    ga = jax.grad(lambda aa: f(aa, 9.5, z).sum().astype(jnp.float32))(4.0)
+    ge = jax.grad(lambda aa: f(aa, 9.5, jnp.asarray([0.3, 0.9], jnp.float32)).sum())(
+        4.0
+    )
+    np.testing.assert_allclose(float(ga), float(ge), rtol=1e-1)
