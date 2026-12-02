@@ -1261,7 +1261,7 @@ def test_a_eq_1_b_gradient_at_a_tiny_negative_b_with_a_pole_lane():
     f = lambda bb: sp.incomplete_beta(1.0, bb, z)[0]
     g = lambda bb: sp.incomplete_beta(1.0, bb, z).sum()
     np.testing.assert_allclose(jax.grad(f)(b), jax.jacfwd(f)(b), rtol=1e-12)
-    np.testing.assert_allclose(jax.grad(g)(b), jax.jacfwd(f)(b), rtol=1e-12)
+    np.testing.assert_allclose(jax.grad(g)(b), jax.jacfwd(g)(b), rtol=1e-12)
 
 
 @pytest.mark.parametrize("dtype", [jnp.bfloat16, jnp.float16])
