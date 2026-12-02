@@ -58,11 +58,10 @@ _NTERMS = 64
 """Series length. Both series below converge like 2^-k, so this is ~1e-19.
 
 Not worth trimming: over a in [0.2, 8], b in [-2.5, 6] and z up to 1 - 1e-8,
-fewer terms cost accuracy at moderate `a` and 40 breaks the 1e-11 the tests
-assert, to save a fraction of a loop that `_UNROLL` already shortened. Above
-a ~ 16 the error stops improving with term count at all -- it is cancellation
-between large alternating terms, not truncation -- so more terms would not
-help there either.
+fewer terms cost accuracy at moderate `a`, to save a fraction of a loop that
+`_UNROLL` already shortened. Above a ~ 16 the error stops improving with term
+count at all -- it is cancellation between large alternating terms, not
+truncation -- so more terms would not help there either.
 """
 
 _UNROLL = 16
@@ -81,8 +80,8 @@ At most one step ``m`` has ``|b + m| < 1/2``. Its term,
 ``(w0^s - w^s) / s``, cancels for small ``s``; it is evaluated once, after the
 scan, in a form with no cancellation for any ``s`` or dtype. Every other step
 has ``|s| >= 1/2``, where the direct quotient loses nothing worth counting.
-An earlier band of 1e-3, with an expansion in ``s`` inside it, left
-``1e-3 <= |s| < ~0.1`` to the direct form, which lost digits there, most in
+A narrow band around ``s = 0`` with an expansion in ``s`` inside it leaves the
+rest of ``|s| < ~0.1`` to the direct form, which loses digits there, most in
 float32.
 """
 
@@ -179,7 +178,7 @@ def _large_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     # `_small_z(a, b, 1/2)` below looks like a scalar being recomputed per
     # point, but computing it as a scalar and broadcasting is *slower*: XLA
     # already folds the constant-array input, and doing it by hand breaks the
-    # fusion (measured 0.80x).
+    # fusion.
     tail = _expand_from(a, b, w, 0.5, wide_b=False)
     return _small_z(a, b, jnp.full_like(w, 0.5)) + tail  # type: ignore[no-any-return]
 
@@ -332,23 +331,13 @@ Both series expand :math:`(1-t)^{b-1}` binomially, and its coefficients
 :math:`(1-b)_k / k!` alternate and grow like :math:`b^k / k!`: at
 :math:`z = 1/2` the sum is a near-total cancellation. Over :math:`a \le 8` the
 series is still accurate at :math:`b = 10`
-(`test_continuous_across_the_large_b_switch` holds it to the continued fraction
+(`test_continuous_across_the_switches` holds it to the continued fraction
 there at rtol :math:`10^{-13}`), and loses digits steadily above that. The
 continued fraction is accurate from :math:`b = 0.1` up
 (tested to rtol :math:`10^{-12}` from :math:`b = 0.1` at large ``a`` in
 `test_large_a_matches_mpmath`, and above :math:`b = 10` in
 `test_large_b_matches_mpmath`), so the switch can sit wherever the series is
 still accurate.
-"""
-
-_CF_UNROLL = 1
-"""Not unrolled, unlike the series.
-
-A traced ``a`` or ``b`` goes through a `lax.switch`, which compiles every
-branch, so this is compiled whenever either is traced, whatever the values
-(a concrete pair compiles only its own branch). Unrolled 16-fold it made a
-second ``b``-derivative take minutes to compile for no runtime gain; unrolled
-once, seconds.
 """
 
 _CF_STEPS = 64
@@ -403,12 +392,11 @@ def _continued_fraction(
 
     d = 1.0 / guard(1.0 - (a + b) * x / (a + 1.0))
     init = (jnp.ones_like(x), d, d)
-    (_, _, h), _ = jax.lax.scan(
-        step,
-        init,
-        jnp.arange(1, steps + 1),
-        unroll=_CF_UNROLL,
-    )
+    # Not unrolled, unlike the series: a traced ``a`` or ``b`` goes through a
+    # `lax.switch`, which compiles every branch, so this is compiled whenever
+    # either is traced. Unrolled 16-fold it made a second ``b``-derivative
+    # compile far more slowly, for no runtime gain.
+    (_, _, h), _ = jax.lax.scan(step, init, jnp.arange(1, steps + 1))
     return h  # type: ignore[no-any-return]
 
 
@@ -444,10 +432,11 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     swapped arguments. One fraction per point, with the arguments swapped where
     reflected; the complete :math:`B(a, b)` comes from `_complete_beta`.
 
-    Known limit: where the value is near the bottom of the float range, the
-    reverse-mode :math:`a`- and :math:`b`-gradients lose several digits (the
-    value and forward mode do not), most likely to subnormal intermediates in
-    the transposed recurrence. It is documented, not fixed.
+    Known limit: where the value is tiny (near the bottom of the float range, and
+    from far larger values in float32), the reverse-mode :math:`a`- and
+    :math:`b`-gradients lose several digits (the value and forward mode do not),
+    most likely to subnormal intermediates in the transposed recurrence. It is
+    documented, not fixed.
 
     Each term is :math:`\exp(\log(\text{front}) + \log(h / p))`, with
     :math:`p` the fraction's first parameter: the front factor
@@ -485,9 +474,10 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # the reflected fraction's first denominator is exactly zero. Long before
     # that the b*eps rounding has taken every digit (all of them by b ~ 1e15),
     # so say so with `nan` rather than return a confident `inf` or `0`.
-    # Judged in z's dtype: a float64 x0 from Python-float a and b let float32
-    # past 1/eps32 through, -1.5e-16 at (2, 1e8, 3.3e-8) where it is 8.4e-17.
-    too_large = jnp.asarray(x0, z.dtype) < jnp.finfo(z.dtype).eps
+    # Judged against z's eps, not float64's: a float64 x0 from Python-float a
+    # and b let float32 past 1/eps32 through
+    # (`test_large_b_past_one_over_eps_in_float32`).
+    too_large = x0 < jnp.finfo(z.dtype).eps
     return jnp.where(too_large, jnp.nan, out)  # type: ignore[no-any-return]
 
 
@@ -565,12 +555,12 @@ def _large_a(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # Arrays, weakly typed when ``a`` is a Python scalar, so `z` sets the dtype.
     # The result does not depend on where the split sits, so it carries no
     # a-derivative: differentiated, the two pieces' derivatives through it cancel
-    # at the size of the value, leaving 3e-5 relative error in d/da at
-    # (21.16, -5, 1 - 1e-12).
+    # at the size of the value, leaving a visible relative error in d/da near
+    # z = 1 (at (21.16, -5, 1 - 1e-12)).
     split = jax.lax.stop_gradient(jnp.asarray(a / (a + 2.0)))
     # 1 - split, not 2/(a+2): the identity needs w0 = 1 - s exactly, and the
-    # two roundings missed by an ulp, which |b| (a+2)/2 then amplified: 3.7e-13
-    # just above the split at (100, -164.29), 5.9e-11 at a = 1e5.
+    # two roundings missed by an ulp, which |b| (a+2)/2 then amplified, at
+    # large a and very negative b.
     w0 = 1.0 - split
     return _split_at(a, b, z, split, w0)
 
@@ -581,7 +571,7 @@ r"""Below this ``b`` (for ``a`` up to `_CF_A_FROM`), `_negative_b` replaces the 
 `_small_z`'s terms carry :math:`(1-b)_k / k!`, which for very negative
 :math:`b` grows like :math:`(|b| z)^k / k!` before it decays: 64 terms cover
 :math:`|b| z \lesssim 10`. Over :math:`a \in [0.5, 8]` the series is still
-accurate at :math:`b = -5` (`test_continuous_across_the_negative_b_switch`
+accurate at :math:`b = -5` (`test_continuous_across_the_switches`
 holds it to the continued fraction there at rtol :math:`10^{-13}`); its worst
 error, just above :math:`z = 1/2`, grows steadily as :math:`b` falls.
 """
@@ -666,10 +656,10 @@ def _exp_of_log_term(
     :math:`L` the log of the value -- the same number, by linearity -- so
     neither side of the transposed map sees more than :math:`e^{L/2}`.
 
-    Where the value is past the float range it is ``inf``, and its tangent is 0,
-    as at the pole; that is also what keeps such a lane from making another
-    lane's reverse-mode gradient ``nan`` (``0 * inf``) through the shared
-    :math:`a` and :math:`b`.
+    Where the value is past the float range it is ``inf``; `_split_at` gives
+    such a lane a tangent of 0, as at the pole, which also keeps it from making
+    another lane's reverse-mode gradient ``nan`` (``0 * inf``) through the
+    shared :math:`a` and :math:`b`.
     """
     return _value_of(*parts(a, b, xs))
 
@@ -691,17 +681,11 @@ def _exp_of_log_term_jvp(
     finite = log_value <= log_max
     root = jnp.exp(jnp.where(finite, log_value, 0.0) / 2.0)
 
-    # Per lane, so that each lane's tangent can be scaled by its own root; in
-    # the dtype the primal computation gives it, which for a weak (Python)
-    # parameter is the other arguments', so that a float32 root cannot meet a
-    # float64 primal (a `TypeError` in `jax.jvp`).
+    # Per lane, so that each lane's tangent can be scaled by its own root.
     lifted = jax.tree.map(lambda p: p + jnp.zeros_like(log_value), (a, b, xs))
-    scaled = jax.tree.map(
-        lambda p, t: (t * root).astype(p.dtype), lifted, (a_dot, b_dot, xs_dot)
-    )
+    scaled = jax.tree.map(lambda t: t * root, (a_dot, b_dot, xs_dot))
     _, log_dot = jax.jvp(lambda aa, bb, xx: _log_of(*parts(aa, bb, xx)), lifted, scaled)
-    tangent = jnp.where(finite, root * log_dot, 0.0)
-    return _value_of(log_scale, mant), tangent.astype(log_value.dtype)
+    return _value_of(log_scale, mant), (root * log_dot).astype(log_value.dtype)
 
 
 def _split_at(
@@ -722,7 +706,7 @@ def _split_at(
 
     the tail by `_expand_from`. For `_large_a` and `_negative_b`. Near
     :math:`z = 1` the fraction's :math:`a`-derivative is a small remainder of
-    :math:`1/a` against :math:`\partial_a \ln h`, and lost 1e-5 of it at
+    :math:`1/a` against :math:`\partial_a \ln h`, and loses digits of it near
     :math:`(0.1, -5.01, 1 - 10^{-9})`; the tail's has no such cancellation.
 
     Each lane's fraction is at ``z`` at or below the split and at the split above
@@ -759,9 +743,9 @@ def _split_at(
     direct = jnp.where(at_0, 0.0, term)
     total = direct + jnp.where(above, tail, 0.0)
     # Past the float range the value is `inf` and its tangent 0, as at the pole.
-    # The tail's own tangent is 0 there, but the fraction's, at the split, is
-    # finite and passed through the sum: the a- and b-gradients at (2, -300,
-    # 0.999) were those at z = 1/2, -2.4e87.
+    # Without it the fraction's tangent, at the split, is finite and passed
+    # through the sum: the a- and b-gradients at (2, -300, 0.999) were those at
+    # z = 1/2, -2.4e87.
     total = jnp.where(jnp.isinf(total), jax.lax.stop_gradient(total), total)
     return jnp.where(pole, jnp.inf, total)  # type: ignore[no-any-return]
 
@@ -865,9 +849,9 @@ def _log1m(z: AnyArray, /) -> AnyArray:
     # (both subtractions are exact by Sterbenz), and `log(w + d) = log(w) + d/w`
     # to far below an ulp. It keeps the closed form at a = 1 within the 1e-13
     # that `test_a_eq_1_in_the_log1p_band` asserts on (0.3, 0.42] at b = -500;
-    # without it the error there was 1.1e-13, and 1.5e-13 once jax 0.12's `log`
-    # lost a little accuracy. From z = 1/2 up `1 - z` is exact and `d` is 0; its
-    # divisor is then 1, so z = 1 stays `-inf` rather than `-inf + 0/0`.
+    # without it the error there is above that. From z = 1/2 up `1 - z` is
+    # exact and `d` is 0; its divisor is then 1, so z = 1 stays `-inf` rather
+    # than `-inf + 0/0`.
     w = 1.0 - z_big
     d = (1.0 - w) - z_big
     via_log = jnp.log(w) + d / jnp.where(d == 0.0, 1.0, w)
@@ -1277,8 +1261,8 @@ def _incomplete_beta_jvp(
     if a_zero and b_zero:
         # Through the custom JVP itself, not the implementation: differentiated
         # again, the primal then takes this rule too. Through the implementation
-        # it differentiated the raw series -- 10x the flops of a traced-b second
-        # z-derivative -- and its z**a at z = 0, a = 2 is `0 * inf` by the fifth,
+        # it differentiated the raw series -- many times the flops of a traced-b
+        # second z-derivative -- and its z**a at z = 0, a = 2 is `0 * inf` by the fifth,
         # which jax 0.12 no longer pruned inside `_dispatch`'s `switch`: `nan`.
         primal_out = _incomplete_beta_core(a, b, z, branch)
         tangent_out = jnp.zeros_like(primal_out)

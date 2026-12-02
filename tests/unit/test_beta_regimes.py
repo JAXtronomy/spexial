@@ -93,13 +93,41 @@ def test_large_a_and_large_b_matches_mpmath(a, b):
     np.testing.assert_allclose(got, expect, rtol=1e-13)
 
 
-@pytest.mark.parametrize("a", [0.5, 2.0, 8.0])
-def test_continuous_across_the_large_b_switch(a):
-    """Series below `_CF_FROM`, continued fraction above: they must meet."""
-    z = jnp.asarray([0.05, 0.5, 0.95])
-    below = sp.incomplete_beta(a, np.nextafter(_CF_FROM, 0), z)
-    above = sp.incomplete_beta(a, np.nextafter(_CF_FROM, 99), z)
-    np.testing.assert_allclose(np.asarray(below), np.asarray(above), rtol=1e-13)
+@pytest.mark.parametrize(
+    ("below", "above", "zs"),
+    [
+        *[
+            ((a, np.nextafter(_CF_FROM, 0)), (a, np.nextafter(_CF_FROM, 99)), "mid")
+            for a in (0.5, 2.0, 8.0)
+        ],
+        *[((8.0, b), (np.nextafter(8.0, 99), b), "mid") for b in (0.1, 1.0, 5.0)],
+        *[
+            ((8.0, b), (np.nextafter(8.0, 99), b), "near1")
+            for b in (-2.5, -0.3, 0.0, 0.05)
+        ],
+        *[((a, -5.0), (a, np.nextafter(-5.0, -99)), "mid") for a in (0.5, 2.0, 8.0)],
+    ],
+)
+def test_continuous_across_the_switches(below, above, zs):
+    """Each branch switch (large b, large a, small b, negative b) is seamless."""
+    z = jnp.asarray([0.05, 0.5, 0.95] + ([0.999] if zs == "near1" else []))
+    lo, hi = sp.incomplete_beta(*below, z), sp.incomplete_beta(*above, z)
+    np.testing.assert_allclose(np.asarray(lo), np.asarray(hi), rtol=1e-13)
+
+
+@pytest.mark.parametrize(
+    ("b", "z", "rtol"),
+    [(-0.5, 0.97, 5e-14), (0.5, 0.3, 1e-14)],
+    ids=["through-large-a", "across-the-switch"],
+)
+def test_vmap_over_a_has_finite_gradients(b, z, rtol):
+    """Under `vmap` over ``a`` the `switch` runs every branch, on safe values."""
+    a_s = jnp.asarray([0.5, 4.0, 8.0, 8.5, 16.0, 50.0])
+    f = lambda a: sp.incomplete_beta(a, b, jnp.asarray(z))
+    batched = jax.vmap(f)(a_s)
+    single = jnp.stack([f(a) for a in a_s])
+    np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=rtol)
+    assert bool(jnp.all(jnp.isfinite(jax.vmap(jax.grad(f))(a_s))))
 
 
 @pytest.mark.parametrize(("a", "b", "z"), [(2.0, 50.0, 0.01), (0.5, 300.0, 0.5)])
@@ -222,15 +250,6 @@ def test_large_a_matches_mpmath(a, b):
     np.testing.assert_allclose(got, expect, rtol=1e-12)
 
 
-@pytest.mark.parametrize("b", [0.1, 1.0, 5.0])
-def test_continuous_across_the_large_a_switch(b):
-    """Series at or below ``a = 8``, continued fraction above: they must meet."""
-    z = jnp.asarray([0.05, 0.5, 0.95])
-    below = sp.incomplete_beta(8.0, b, z)
-    above = sp.incomplete_beta(np.nextafter(8.0, 99), b, z)
-    np.testing.assert_allclose(np.asarray(below), np.asarray(above), rtol=1e-13)
-
-
 def _mp_hyp2f1_beta(a, b, z):
     """``B(a, b, z)`` by DLMF 8.17.7 at 40 digits: valid for any real ``b``."""
     with mp.workdps(40):
@@ -253,15 +272,6 @@ def test_large_a_small_b(a, b):
     expect = np.array([_mp_hyp2f1_beta(a, b, zi) for zi in z])
     ok = np.isfinite(expect) & (expect != 0)
     np.testing.assert_allclose(got[ok], expect[ok], rtol=5e-13)
-
-
-@pytest.mark.parametrize("b", [-2.5, -0.3, 0.0, 0.05])
-def test_continuous_across_the_large_a_switch_small_b(b):
-    """Series at or below ``a = 8``, `_large_a` above: they must meet."""
-    z = jnp.asarray([0.05, 0.5, 0.95, 0.999])
-    below = sp.incomplete_beta(8.0, b, z)
-    above = sp.incomplete_beta(np.nextafter(8.0, 99), b, z)
-    np.testing.assert_allclose(np.asarray(below), np.asarray(above), rtol=1e-13)
 
 
 @pytest.mark.parametrize("a", [2.0, 24.0])
@@ -299,28 +309,9 @@ def test_near_pole_expansion_close_to_z_eq_1(b):
     np.testing.assert_allclose(got, expect, rtol=5e-14)
 
 
-def test_vmap_over_a_through_large_a_has_finite_gradients():
-    """Under `vmap` over ``a`` the `switch` runs every branch, on safe values."""
-    a_s = jnp.asarray([0.5, 4.0, 8.0, 8.5, 16.0, 50.0])
-    f = lambda a: sp.incomplete_beta(a, -0.5, jnp.asarray(0.97))
-    batched = jax.vmap(f)(a_s)
-    single = jnp.stack([f(a) for a in a_s])
-    np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=5e-14)
-    assert bool(jnp.all(jnp.isfinite(jax.vmap(jax.grad(f))(a_s))))
-
-
-def test_vmap_over_a_across_the_switch_has_finite_gradients():
-    """As for ``b``: under `vmap` over ``a`` every branch runs, on safe values."""
-    a_s = jnp.asarray([0.5, 4.0, 8.0, 8.5, 16.0, 50.0])
-    f = lambda a: sp.incomplete_beta(a, 0.5, jnp.asarray(0.3))
-    batched = jax.vmap(f)(a_s)
-    single = jnp.stack([f(a) for a in a_s])
-    np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=1e-14)
-    assert bool(jnp.all(jnp.isfinite(jax.vmap(jax.grad(f))(a_s))))
-
-
+@pytest.mark.parametrize("a", [1.0, 2.0])
 @pytest.mark.parametrize("b", [2.5, 3.0, 4.0])
-def test_higher_z_derivatives_at_z_eq_1_with_traced_b(b):
+def test_higher_z_derivatives_at_z_eq_1_with_traced_b(a, b):
     """Traced and concrete ``b`` agree at ``z = 1`` to the third z-derivative.
 
     The traced path writes ``(1-z)^(b-1)`` through ``log(1-z)`` (GH-68), which
@@ -329,7 +320,7 @@ def test_higher_z_derivatives_at_z_eq_1_with_traced_b(b):
     the endpoint to `pow`.
     """
     one = jnp.asarray(1.0)
-    f = lambda bb, zz: sp.incomplete_beta(2.0, bb, zz)
+    f = lambda bb, zz: sp.incomplete_beta(a, bb, zz)
     d1 = jax.grad(f, 1)
     d2 = jax.grad(d1, 1)
     d3 = jax.grad(d2, 1)
@@ -779,15 +770,6 @@ def test_very_negative_b(a, b):
     np.testing.assert_allclose(got[ok], expect[ok], rtol=2e-12)
 
 
-@pytest.mark.parametrize("a", [0.5, 2.0, 8.0])
-def test_continuous_across_the_negative_b_switch(a):
-    """Series at ``b = -5``, continued fraction just below: they must meet."""
-    z = jnp.asarray([0.05, 0.5, 0.95])
-    at = sp.incomplete_beta(a, -5.0, z)
-    below = sp.incomplete_beta(a, np.nextafter(-5.0, -99), z)
-    np.testing.assert_allclose(np.asarray(at), np.asarray(below), rtol=1e-13)
-
-
 def test_half_precision_series_overflow_is_inf():
     """Past float16's range the series gives ``inf``, not ``nan`` (2.5e8 here)."""
     got = sp.incomplete_beta(0.5, -4.5, jnp.asarray([0.99], jnp.float16))
@@ -1132,8 +1114,8 @@ def test_float32_parameter_with_a_python_float_differentiates(a, b):
     """A float32 ``a`` traced against a Python-float ``b`` and ``z``.
 
     Every branch is traced under `lax.switch`; the rule scaling the tangents of
-    `_large_a` and `_negative_b` formed them in float32 against a float64 primal
-    and `jax.jvp` raised `TypeError`, in every regime.
+    `_large_a` and `_negative_b` must lift the parameters to the lanes' shape
+    first (a shape `ValueError` in `jax.jvp` otherwise), in every regime.
     """
     f32 = jnp.float32
     got = jax.grad(lambda aa: sp.incomplete_beta(aa, b, 0.4))(f32(a))
