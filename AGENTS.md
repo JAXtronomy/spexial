@@ -2,6 +2,8 @@
 
 `spexial` is special functions for JAX, following the `scipy.special` API. It fills gaps in `jax.scipy.special` — which has no modified Bessel `K` at any release, and returns `nan` for `zeta` on the negative line — and supplies analytic derivatives that cut backward-pass memory by up to 268x. It reaches past SciPy in two places: `k0e`/`k1e`/`k2e` stay accurate to `DBL_MAX` where `scipy.special.kve` returns `nan`, and complex `spence` is correct at `3 ± sqrt(3)` where SciPy loses every significant digit. Note both `scipy.special.gamma` and `scipy.special.zeta` already accept negative arguments, so those are _not_ extensions. Everything is written in JAX primitives, so it composes with `jit`, `grad` and `vmap`.
 
+**What belongs here.** Special functions, and functions that fill a gap `jax.scipy.special` leaves. An _elementary_ function belongs only where the obvious form in `jax.numpy` gives a wrong value or gradient and `jax.numpy` has no equivalent: `sech` is the one such function so far, because `1 / cosh(x)` has a `nan` gradient from `|x| ≈ 710` and a wrong one before that. A request for another elementary function (`csch`, `logcosh`, ...) needs the same kind of failure, shown with a reproduction, and is otherwise a feature request for `jax.numpy`.
+
 For _using_ `spexial` correctly — which function to reach for, where it differs from SciPy, what is not supported — read [skills/spexial/SKILL.md](skills/spexial/SKILL.md). This file is for working _inside_ this repo.
 
 ## Essential commands
