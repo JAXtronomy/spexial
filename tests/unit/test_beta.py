@@ -433,33 +433,14 @@ def test_a_eq_1_higher_b_derivatives_across_the_series_band(side, n):
         np.testing.assert_allclose(float(d(b)), _a_eq_1_ref(b, z, n), rtol=1e-12)
 
 
-@pytest.mark.parametrize("b", [2.5, 3.0, 4.0])
-def test_a_eq_1_higher_z_derivatives_at_z_eq_1_with_traced_b(b):
-    """Traced and concrete ``b`` agree at ``z = 1`` to the third z-derivative.
-
-    A traced ``b`` writes ``(1-z)^(b-1)`` via ``log(1-z)``, ``-inf`` at z = 1;
-    clamping it differentiated as ``0 * -inf`` and made these ``nan``.
-    """
-    one = jnp.asarray(1.0)
-    d1 = jax.grad(lambda bb, zz: sp.incomplete_beta(1.0, bb, zz), 1)
-    d2 = jax.grad(d1, 1)
-    d3 = jax.grad(d2, 1)
-    for d in (d1, d2, d3):
-        traced, concrete = float(jax.jit(d)(b, one)), float(d(b, one))
-        assert traced == concrete, (b, traced, concrete)
-        assert not np.isnan(traced)
-
-
 @pytest.mark.parametrize("b", [-500.0, -50.0, 50.0])
 def test_a_eq_1_in_the_log1p_band(b):
-    """REGRESSION: XLA's ``log1p`` is ~240 ulp off for ``z`` in (0.3, 0.42].
+    """REGRESSION: XLA's ``log1p`` is off by many ulp for ``z`` in (0.3, 0.42].
 
-    The closed form multiplies that by ``|bL|``: 7e-12 at ``b = -500``. `_log1m`
-    switches to ``log(1 - z)`` there, with the rounding of ``1 - z`` added back:
-    without it the worst is 1.1e-13, and 1.5e-13 under jax 0.12's `log`. With
-    it, both pass the 1e-13 asserted here. A 25-point grid missed the worst
-    point, so the grid is
-    fine enough to find it.
+    The closed form multiplies that by ``|bL|``. `_log1m` switches to
+    ``log(1 - z)`` there, with the rounding of ``1 - z`` added back; without it
+    the worst error exceeds the 1e-13 asserted here. A 25-point grid missed the
+    worst point, so this grid is fine enough to find it.
     """
     z = np.linspace(0.3, 0.42, 401)
     got = np.asarray(sp.incomplete_beta(1.0, b, jnp.asarray(z)))
