@@ -517,11 +517,9 @@ _ROWS: Final = (
         ),
         notes=(
             "Neither numpy, JAX nor scipy has `sech`; `1 / cosh(x)` has a `nan` "
-            "gradient from |x| = 710.5. The row exists for correctness, not cost. "
-            "Its wall time is at most about 1.8x that of "
-            "differentiating the value form, depending on the size and the "
-            "threading: at 1,000 points, which `benchmarks/test_derivatives.py` "
-            "uses, the timings are within noise of each other."
+            "gradient from |x| = 710.5. The row exists for correctness, not cost: "
+            "at 1,000 points, which `benchmarks/test_derivatives.py` uses, the "
+            "gradient timings are within noise of the value form's."
         ),
     ),
     Coverage(

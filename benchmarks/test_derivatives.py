@@ -63,7 +63,7 @@ def test_grad_sech_autodiff(benchmark: BenchmarkFixture) -> None:
 
 
 def test_grad_sech_one_over_cosh(benchmark: BenchmarkFixture) -> None:
-    """`1 / cosh`, whose gradient is `nan` from |x| = 710."""
+    """`1 / cosh`, whose gradient is `nan` from |x| = 710.5."""
     benchmark(warm(jax.grad(lambda a: (1 / jnp.cosh(a)).sum()), X))
 
 
