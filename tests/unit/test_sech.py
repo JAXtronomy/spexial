@@ -341,6 +341,15 @@ def test_gradient_at_a_subnormal_argument_is_flushed(dtype, x):
     assert abs(float(jax.grad(sp.sech)(xj)) + x) <= np.finfo(dtype).tiny
 
 
+def test_half_tangent_is_computed_in_float32():
+    """Rounding sech(17.9) to float16 first gives -3.6e-3, not the true -2.0e-3."""
+    x, dx = jnp.float16(17.9), jnp.float16(6e4)
+    expect = -float(np.tanh(float(x)) / np.cosh(float(x)) * float(dx))
+    _, tangent = jax.jvp(sp.sech, (x,), (dx,))
+    assert tangent.dtype == jnp.float16
+    assert float(tangent) == pytest.approx(expect, rel=2e-3)
+
+
 def test_forward_mode_accepts_python_scalars():
     """`jvp` and `jacfwd` hand the rule a bare Python float, and its type stays weak."""
     expect = -float(np.tanh(0.5) / np.cosh(0.5))
