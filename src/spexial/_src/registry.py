@@ -511,19 +511,19 @@ _ROWS: Final = (
         custom_jvp=True,
         derivative="-sech(x) tanh(x)",
         cost=Cost(
-            speed=1.6,
+            speed=1.8,
             memory=80_000 / 250_016,
             against="differentiating the stable value form",
         ),
         notes=(
             "Neither numpy, JAX nor scipy has `sech`; `1 / cosh(x)` has a `nan` "
             "gradient from |x| = 710. The row exists for correctness, not cost: "
-            "the hand-written rule keeps 3.1x less residual memory and, at 10,000 "
-            "points in the default multi-threaded XLA configuration, its gradient "
-            "is about 0.7x the time of that of `1 / cosh` and about 1.6x that of "
-            "differentiating the value form, which loses accuracy near 0. At "
-            "1,000 points, which `benchmarks/test_derivatives.py` uses, the "
-            "timings are within noise of each other."
+            "the hand-written rule keeps 3.1x less residual memory and a third of "
+            "the flops per point of differentiating the value form, which also "
+            "loses accuracy near 0. Its wall time is at most about 1.8x that of "
+            "differentiating the value form, depending on the size and the "
+            "threading: at 1,000 points, which `benchmarks/test_derivatives.py` "
+            "uses, the timings are within noise of each other."
         ),
     ),
     Coverage(

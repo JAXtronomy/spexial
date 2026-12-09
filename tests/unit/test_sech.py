@@ -126,7 +126,7 @@ def test_special_arguments(x, value, grad, dtype):
 @pytest.mark.parametrize(
     ("dtype", "x"),
     [
-        ("float16", 12.0),
+        ("float16", 20.0),
         ("float16", -800.0),
         ("bfloat16", 100.0),
         ("bfloat16", -800.0),
@@ -135,7 +135,8 @@ def test_special_arguments(x, value, grad, dtype):
 def test_half_dtype_second_derivative_vanishes_beyond_overflow(dtype, x):
     """Past the overflow of `exp(|x|)` the second derivative is 0, not `nan`.
 
-    The overflow is at 11.09 in float16 and 88.7 in bfloat16.
+    Computed in float32, the overflow is at 88.7 in both float16 and bfloat16;
+    the float16 result has rounded to 0 well before that, from about 18.
     """
     xj = jnp.asarray(x, dtype=dtype)
     assert float(jax.grad(jax.grad(sp.sech))(xj)) == 0.0
@@ -239,13 +240,13 @@ def test_gradient_keeps_its_relative_accuracy_float32(x):
 # Per dtype: the range in |x| to test over (points whose true result is below
 # `2 tiny` are skipped), and the tolerance, a few times the measured worst case.
 # That worst case, for value and gradient together, is about 1.1e-15 in float64,
-# 4.4e-7 in float32, 1.4e-3 in float16 and 1e-2 in bfloat16. The last two are
-# computed in their own width, not widened.
+# 4.4e-7 in float32, 5e-4 in float16 and 4e-3 in bfloat16. The last two are
+# computed in float32 and rounded back, so that is their rounding.
 _GRIDS = {
     "float64": (1e-300, 709.0, 4e-15),
     "float32": (1e-30, 88.0, 1e-6),
-    "float16": (1e-4, 17.0, 5e-3),
-    "bfloat16": (1e-4, 88.0, 2e-2),
+    "float16": (1e-4, 17.0, 2e-3),
+    "bfloat16": (1e-4, 88.0, 1e-2),
 }
 
 
@@ -383,16 +384,19 @@ def test_float16_gradient_in_the_subnormal_band(x):
     assert abs(float(tangent) - float(grad_true)) < 2e-7
 
 
-def test_float16_overflow_edge():
-    """Float16 is computed in its own width: `exp(|x|)` overflows at 11.09.
+def test_float16_tail_runs_past_its_own_overflow():
+    """Float16 is computed in float32: `exp(|x|)` overflows there at 88.7, not 11.09.
 
-    So the result is a subnormal until then and 0 from there, in both signs,
-    where computing in float32 and rounding back would return the subnormal
-    out to about 18. Recorded in `docs/reference/accuracy-and-domains.md`.
+    So the subnormal result is returned, to the spacing of float16 subnormals
+    (6e-8), well past 11.09 and out to about 18, in both signs; beyond that it
+    rounds to 0. Recorded in `docs/reference/accuracy-and-domains.md`.
     """
     for sign in (1.0, -1.0):
-        assert float(sp.sech(jnp.asarray(sign * 11.0, dtype="float16"))) > 0
-        assert float(sp.sech(jnp.asarray(sign * 11.2, dtype="float16"))) == 0
+        xj = jnp.asarray(sign * 12.0, dtype="float16")
+        value, grad = _true(xj)
+        assert abs(float(sp.sech(xj)) - float(value)) < 6e-8
+        assert abs(float(jax.grad(sp.sech)(xj)) - float(grad)) < 6e-8
+        assert float(sp.sech(jnp.asarray(sign * 20.0, dtype="float16"))) == 0
 
 
 def test_float64_moderate_range():
@@ -430,8 +434,10 @@ def test_jit_vmap_grad_agree():
     [
         ("float64", 708.7, 4e-15),
         ("float64", 709.08, 4e-15),
+        ("float64", -709.08, 4e-15),  # a flushed `exp(x)` here: eager only
         ("float32", 87.7, 1e-6),
         ("float32", 88.02, 1e-6),
+        ("float32", -88.02, 1e-6),
         ("float16", 10.39, 5e-3),
         ("bfloat16", 88.0, 2e-2),
     ],
