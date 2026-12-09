@@ -1303,9 +1303,13 @@ def test_mixed_derivative_with_a_parameter_first(argnum, a, b, z):
         log = mp.log(z_) if argnum == 0 else mp.log(1 - z_)
         expect = float(log * z_ ** (a_ - 1) * (1 - z_) ** (b_ - 1))
     args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
+    # One ulp from 1 the value is 2e10 and `1 - z` is a single rounding, so the
+    # newest JAX (CI) reached 1.5e-11 where the oldest here gives 7e-12; the old
+    # code was off by 5e-10 there.
+    rtol = 1e-10 if z > 1 - 1e-14 and b < 1 else 1e-11
     for jac in (jax.jacfwd, jax.jacrev):
         got = float(jac(jac(sp.incomplete_beta, argnum), 2)(*args))
-        np.testing.assert_allclose(got, expect, rtol=1e-11)
+        np.testing.assert_allclose(got, expect, rtol=rtol)
 
 
 def test_traced_gradient_keeps_one_carry_per_step():
