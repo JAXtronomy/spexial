@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from .custom_types import AnyArray, AnyArrayLike
+from spexial._src.dtype import as_float, cast_like
 
 
 @jax.custom_jvp
@@ -68,36 +69,24 @@ def sech(x: AnyArrayLike, /) -> AnyArray:
     """
     x = jnp.asarray(x)
     if not jnp.issubdtype(x.dtype, jnp.inexact):
-        # Integers and bools: a *strong* float of the default width. Left to
-        # `jnp.exp`, a Python int would stay weakly typed, and bool and the
-        # narrower integer types would give float32 instead of float64.
-        x = x.astype(float)
-    # The dtype is static, so this is resolved at trace time and costs nothing.
+        x = x.astype(float)  # a strong float of the default width; see Parameters
     if jnp.iscomplexobj(x):
         msg = f"sech is only implemented for real x, got dtype {x.dtype}"
         raise ValueError(msg)
-    if x.dtype.itemsize < 4:
-        # float16 and bfloat16, as everywhere in `spexial`: computed in float32
-        # and rounded back, since `exp(|x|)` overflows in float16 at 11.09.
-        return sech(x.astype(jnp.float32)).astype(x.dtype)
-    # |x|, so that `1 / e` below is a subnormal added to a far larger `e` for
-    # either sign: with `exp(x)` at x just below -708.4, `exp(x)` is itself a
-    # subnormal that an eager op-by-op evaluation flushes to 0, and `1 / e` is inf.
-    e = jnp.exp(jnp.abs(x))
-    return 2 / (e + 1 / e)
+    # |x|, so that `1 / e` is a subnormal added to a far larger `e` for either
+    # sign: `exp(x)` just below -708.4 is itself a subnormal that eager
+    # evaluation flushes to 0. float16 and bfloat16 run in float32 (`as_float`).
+    e = jnp.exp(jnp.abs(as_float(x, keep_weak=True)))
+    return cast_like(2 / (e + 1 / e), x)
 
 
 @sech.defjvp
 def _sech_jvp(primals: tuple[Any], tangents: tuple[Any]) -> tuple[AnyArray, AnyArray]:
-    r""":math:`\mathrm{sech}'(x) = -\mathrm{sech}(x)\tanh(x)`, by hand.
-
-    Differentiating the value form loses the gradient's relative accuracy near
-    zero. The half types are widened here too, so that neither output is rounded
-    twice.
-    """
-    (x,), (dx,) = primals, tangents
-    half = jnp.issubdtype(x.dtype, jnp.floating) and x.dtype.itemsize < 4
-    xw = x.astype(jnp.float32) if half else x
+    r""":math:`\mathrm{sech}'(x) = -\mathrm{sech}(x)\tanh(x)`, by hand."""
+    # `jvp` and `jacfwd` hand the rule a bare Python float.
+    (x,), (dx,) = (jnp.asarray(v) for v in primals), tangents
+    xw = as_float(x, keep_weak=True)
     s = sech(xw)
-    t = -s * jnp.tanh(xw) * dx
-    return (s.astype(x.dtype), t.astype(x.dtype)) if half else (s, t)
+    return cast_like(s, x), cast_like(
+        -s * jnp.tanh(xw) * jnp.asarray(dx).astype(xw.dtype), x
+    )

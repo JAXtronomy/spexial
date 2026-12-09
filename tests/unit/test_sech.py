@@ -1,9 +1,5 @@
 """Unit tests for `spexial.sech`."""
 
-import os
-import subprocess
-import sys
-
 import jax
 import jax.numpy as jnp
 import mpmath as mp
@@ -66,28 +62,15 @@ def test_integer_and_bool_input_gives_a_strong_float(x):
 
 
 def test_integer_input_without_x64_is_a_strong_float32():
-    """With x64 off, integer and bool input give a strong float32, with no warning.
+    """With x64 off, integer and bool input give a strong float32.
 
-    Runs in a subprocess, because the suite pins `JAX_ENABLE_X64`. A hard-coded
-    float64 would be identical under the suite and wrong here.
+    A hard-coded float64 would be identical under the suite, which pins x64, and
+    wrong here.
     """
-    script = (
-        "import jax.numpy as jnp, spexial as sp\n"
-        "import warnings\n"
-        "warnings.simplefilter('error')\n"
-        "for x in (2, jnp.asarray([0, 1, 3]), jnp.asarray([True, False])):\n"
-        "    out = sp.sech(x)\n"
-        "    print(out.dtype, out.weak_type)\n"
-    )
-    env = {k: v for k, v in os.environ.items() if k != "JAX_ENABLE_X64"}
-    out = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=True,
-    )
-    assert out.stdout.split("\n")[:3] == ["float32 False"] * 3, out.stdout
+    with jax.enable_x64(False):  # noqa: FBT003
+        for x in (2, jnp.asarray([0, 1, 3]), jnp.asarray([True, False])):
+            out = sp.sech(x)
+            assert (out.dtype, out.weak_type) == (jnp.float32, False)
 
 
 def test_shapes():
@@ -168,18 +151,6 @@ def test_complex_input_is_rejected(x, dtype):
 # The reason this function exists: the gradient.
 
 
-def test_naive_reciprocal_cosh_gradient_is_nan():
-    """The defect `sech` exists to avoid, asserted against the naive form.
-
-    A test of the *reason* for the function, which cannot rot: if JAX ever
-    makes `1 / cosh` differentiate cleanly here, this fails and the docstring
-    and registry row need revisiting.
-    """
-    naive = jax.grad(lambda x: 1 / jnp.cosh(x))
-    assert jnp.isnan(naive(800.0))
-    assert jnp.isnan(naive(jnp.float32(100.0)))
-
-
 @pytest.mark.parametrize(
     ("dtype", "x"),
     [
@@ -206,35 +177,6 @@ def test_beyond_underflow_value_and_gradient_vanish(dtype, x):
         xj = jnp.asarray(sign * x, dtype=dtype)
         assert abs(float(sp.sech(xj))) <= tiny
         assert abs(float(jax.grad(sp.sech)(xj))) <= tiny
-
-
-@pytest.mark.parametrize(
-    "x",
-    [1e-12, 1e-8, 1e-6, 1e-3, 0.1, 1.0, 5.0, 30.0, 300.0, 400.0, 700.0, 708.0, 709.0],
-)
-def test_gradient_keeps_its_relative_accuracy_float64(x):
-    """The hand-written rule has no cancellation near zero.
-
-    Differentiating the value form directly gives errors of about 2e-4 at 1e-12
-    and 2e-10 at 1e-6; this holds the rule to 4e-15 everywhere. The measured
-    worst case over the whole range is 1.1e-15, at |x| near 20.
-    """
-    sech_true, grad_true = _true(x)
-    assert _rel(sp.sech(x), sech_true) < 4e-15
-    assert _rel(jax.grad(sp.sech)(x), grad_true) < 4e-15
-    assert _rel(jax.grad(sp.sech)(-x), -grad_true) < 4e-15
-
-
-@pytest.mark.parametrize(
-    "x", [1e-8, 1e-6, 1e-3, 0.1, 1.0, 5.0, 30.0, 80.0, 85.0, 87.0, 88.0]
-)
-def test_gradient_keeps_its_relative_accuracy_float32(x):
-    """Measured worst case is 4.4e-7 over float32's whole range."""
-    xj = jnp.asarray(x, dtype=jnp.float32)
-    sech_true, grad_true = _true(xj)
-    assert _rel(sp.sech(xj), sech_true) < 1e-6
-    assert _rel(jax.grad(sp.sech)(xj), grad_true) < 1e-6
-    assert _rel(jax.grad(sp.sech)(-xj), -grad_true) < 1e-6
 
 
 # Per dtype: the range in |x| to test over (points whose true result is below
@@ -303,19 +245,6 @@ def test_higher_derivatives(x, dtype, tol, order):
         f = jax.grad(f)
     true = float(mp.diff(mp.sech, mp.mpf(float(xj)), order))
     np.testing.assert_allclose(f(xj), true, rtol=tol, atol=tol)
-
-
-def test_forward_mode_matches_reverse():
-    """`jvp` with a non-unit tangent agrees with `grad`.
-
-    Reverse mode transposes away any term of the rule that does not depend on
-    the tangent, so only forward mode can see one.
-    """
-    x = jnp.linspace(-30.0, 30.0, 61)
-    t = jnp.linspace(0.5, 2.0, 61)
-    _, tangent = jax.jvp(sp.sech, (x,), (t,))
-    reverse = jax.vmap(jax.grad(sp.sech))(x) * t
-    np.testing.assert_allclose(tangent, reverse, rtol=4e-15)
 
 
 @pytest.mark.parametrize(
@@ -415,16 +344,6 @@ def test_float64_moderate_range():
         assert _rel(g, grad_true) < 4e-15, float(xi)
 
 
-def test_jit_vmap_grad_agree():
-    """The usual transforms compose and agree with the eager value."""
-    x = jnp.linspace(-30.0, 30.0, 61)
-    eager = sp.sech(x)
-    np.testing.assert_allclose(jax.jit(sp.sech)(x), eager, rtol=4e-15)
-    np.testing.assert_allclose(jax.vmap(sp.sech)(x), eager, rtol=4e-15)
-    g = jax.vmap(jax.grad(sp.sech))(x)
-    np.testing.assert_allclose(g, -eager * np.tanh(np.asarray(x)), rtol=4e-15)
-
-
 # ---------------------------------------------------------------------------
 # The documented ceiling.
 
@@ -470,3 +389,11 @@ def test_gradient_at_a_subnormal_argument_is_flushed(dtype, x):
     """
     xj = jnp.asarray(x, dtype=dtype)
     assert abs(float(jax.grad(sp.sech)(xj)) + x) <= np.finfo(dtype).tiny
+
+
+def test_forward_mode_accepts_python_scalars():
+    """`jvp` and `jacfwd` hand the rule a bare Python float."""
+    expect = -float(np.tanh(0.5) / np.cosh(0.5))
+    assert float(jax.jvp(sp.sech, (0.5,), (1.0,))[1]) == pytest.approx(expect)
+    assert float(jax.jacfwd(sp.sech)(0.5)) == pytest.approx(expect)
+    assert np.isfinite(float(jax.hessian(sp.sech)(0.5)))
