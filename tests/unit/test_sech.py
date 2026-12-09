@@ -59,10 +59,14 @@ def test_integer_input_without_x64_is_a_strong_float32():
     A hard-coded float64 would be identical under the suite, which pins x64, and
     wrong here.
     """
-    with jax.enable_x64(False):  # noqa: FBT003
+    # `jax.enable_x64` is not in the oldest supported jax.
+    jax.config.update("jax_enable_x64", False)  # noqa: FBT003
+    try:
         for x in (2, jnp.asarray([0, 1, 3]), jnp.asarray([True, False])):
             out = sp.sech(x)
             assert (out.dtype, out.weak_type) == (jnp.float32, False)
+    finally:
+        jax.config.update("jax_enable_x64", True)  # noqa: FBT003
 
 
 @pytest.mark.parametrize("dtype", ["bfloat16", "float64"])
