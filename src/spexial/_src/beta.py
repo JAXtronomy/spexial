@@ -221,8 +221,7 @@ def _expand_from(
     the float range; the scale is then applied through `_exp_of_log_term`, whose
     reverse mode stays finite up to the top of the float range. (Scaled by
     :math:`w_0^b` alone, :math:`(w/w_0)^b` overflowed inside the sum for very
-    negative :math:`b`, and reverse mode multiplied the sum's intermediates by
-    :math:`w_0^b` before anything brought them back down: ``nan`` gradients from
+    negative :math:`b`: ``inf`` and ``nan`` gradients, in forward mode too, from
     values of about :math:`10^{297}`.)
 
     At :math:`w = 0` (:math:`z = 1`) there is nothing to cancel -- :math:`w^s`
@@ -237,7 +236,7 @@ def _expand_from(
     """
     if wide_b:
         parts = ft.partial(_expand_parts, per_point=True)
-        return _exp_of_log_term(parts, a, b, (w, jnp.asarray(w0)))
+        return _exp_of_log_term(parts, a, b, (w, w0))
     log_scale, scaled = _expand_parts(a, b, (w, w0), per_point=False)
     # w0^b = 2^-b for b >= -5: nowhere near overflow.
     return scaled * jnp.exp(log_scale)  # type: ignore[no-any-return]
@@ -596,7 +595,7 @@ def _negative_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     :math:`b \in [-1100, -5.5]` in `test_very_negative_b`). It is used up to
     :math:`z = 1/2`, and above that `_split_at` adds the binomial tail from
     :math:`w_0 = 1/2`, as `_large_z` does: the value is no better for it, but
-    the fraction's :math:`a`-derivative lost up to :math:`1.6\times10^{-5}` near
+    the fraction's :math:`a`-derivative loses digits near
     :math:`z = 1` (:math:`(0.16, -8.716, 1 - 10^{-9})`), and the tail's is tested
     to rtol :math:`2\times10^{-13}` there
     (`test_parameter_gradients_large_a_and_negative_b`). Below :math:`z = 1/2`
@@ -681,11 +680,13 @@ def _exp_of_log_term_jvp(
     finite = log_value <= log_max
     root = jnp.exp(jnp.where(finite, log_value, 0.0) / 2.0)
 
-    # Per lane, so that each lane's tangent can be scaled by its own root.
+    # Per lane, so that each lane's tangent can be scaled by its own root, in
+    # the shape and dtype of the primal computation (`jax.jvp` rejects a tangent
+    # of another shape or dtype).
     lifted = jax.tree.map(lambda p: p + jnp.zeros_like(log_value), (a, b, xs))
     scaled = jax.tree.map(lambda t: t * root, (a_dot, b_dot, xs_dot))
     _, log_dot = jax.jvp(lambda aa, bb, xx: _log_of(*parts(aa, bb, xx)), lifted, scaled)
-    return _value_of(log_scale, mant), (root * log_dot).astype(log_value.dtype)
+    return _value_of(log_scale, mant), root * log_dot
 
 
 def _split_at(

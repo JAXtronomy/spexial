@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import spexial as sp
-from spexial._src.beta import _CF_FROM, _branch, _branch_index
+from spexial._src.beta import _CF_FROM, _branch, _branch_index, _value_of
 
 # `a > 0` always. `b` is any real: the negative and zero values are the reason
 # this exists, and come up as ordinary slopes in double power-law profiles.
@@ -24,8 +24,8 @@ AS = [0.25, 0.5, 1.0, 1.31, 2.0, 4.5]
 BS = [-2.5, -1.0, -0.1, 0.0, 0.3, 1.31, 4.0]
 # Straddles the z = 1/2 branch switch deliberately, and both endpoints.
 ZS = [1e-6, 1e-3, 0.1, 0.3, 0.5, 0.5 + 1e-7, 0.7, 0.9, 0.99, 1 - 1e-6]
-# XLA's CPU `log1p` is off by up to 2.7e-14 on (-0.42, -0.3), and a front factor
-# (1-z)^b formed from it multiplies that by |b|: 1.2e-11 at b = -1100 here.
+# XLA's CPU `log1p` is off by more than an ulp on (-0.42, -0.3), and a front
+# factor (1-z)^b formed from it multiplies that by |b|.
 LOG1P_BAND = 0.41
 
 
@@ -113,6 +113,17 @@ def test_continuous_across_the_switches(below, above, zs):
     z = jnp.asarray([0.05, 0.5, 0.95] + ([0.999] if zs == "near1" else []))
     lo, hi = sp.incomplete_beta(*below, z), sp.incomplete_beta(*above, z)
     np.testing.assert_allclose(np.asarray(lo), np.asarray(hi), rtol=1e-13)
+
+
+@pytest.mark.parametrize(
+    ("log_scale", "mant"), [(200.0, 0.7), (-200.0, 1.3), (300.0, 0.9), (-300.0, 0.8)]
+)
+def test_value_of_keeps_the_product_while_the_scale_is_moderate(log_scale, mant):
+    """``mant * e^L`` to rounding, not to the ``|L| * eps`` of ``exp(log)``."""
+    got = float(_value_of(jnp.asarray(log_scale), jnp.asarray(mant)))
+    with mp.workdps(40):
+        expect = float(mp.mpf(mant) * mp.exp(log_scale))
+    np.testing.assert_allclose(got, expect, rtol=5e-16)
 
 
 @pytest.mark.parametrize(
@@ -732,7 +743,7 @@ def test_large_a_endpoint_gradients():
 def test_continued_fraction_converged_near_x0():
     """64 steps: the slowest fraction, just above ``x0`` at small ``a``.
 
-    64 steps pass the 2e-14 asserted here; 48 left 5e-14.
+    64 steps pass the 2e-14 asserted here; 48 do not.
     """
     a, b = 0.1, 1e3
     x0 = (a + 1) / (a + b + 2)
@@ -808,12 +819,12 @@ def _mp_parameter_derivatives(a, b, z):
         (50.0, -250.0, 0.01),
         (50.0, -1000.0, 0.3),
         # `_large_a` near z = 1: differentiated through the split point, the two
-        # pieces cancelled at the size of the value (3e-5 at (21.16, -5)).
+        # pieces cancelled at the size of the value, losing digits at (21.16, -5).
         (12.0, -2.5, 1 - 1e-12),
         (21.16, -5.0, 1 - 1e-12),
         (20.0, -10.0, 1 - 1e-9),
         # `_negative_b` near z = 1: the fraction's d/da is a small remainder of
-        # 1/a, and lost 1.6e-5 of it at (0.16, -8.716).
+        # 1/a, and lost digits of it at (0.16, -8.716).
         (0.1, -5.01, 1 - 1e-9),
         (0.16, -8.716, 1 - 1e-9),
         (2.0, -6.0, 1 - 1e-9),
@@ -853,13 +864,24 @@ def test_parameter_gradients_at_z_eq_0_are_zero(a, b):
 
 @pytest.mark.parametrize(
     ("a", "b", "z"),
-    [(8.01, -1000.0, 0.51), (50.0, -1000.0, 0.525), (30.0, -500.0, 0.75)],
+    [
+        (8.01, -1000.0, 0.51),  # values from 5e294 to 6e304 here
+        (50.0, -1000.0, 0.525),
+        (30.0, -500.0, 0.75),
+        (8.0, -700.0, 0.6414),  # `_negative_b`'s tail, 3.8e307
+        (4.0, -1000.0, 0.51261),  # 1.78e308
+        (3.0, -1000.0, 0.512277),
+        (30.0, -250.0, 0.9376),  # `_large_a`'s tail, 9.8e297
+        (30.0, -250.0, 0.941189),  # 3.0e304
+        (50.0, -215.0, 0.96),
+    ],
 )
-def test_parameter_gradients_near_the_top_of_the_float_range(a, b, z):
-    """Values from 5e294 to 6e304: reverse mode as accurate as forward mode.
+def test_reverse_mode_up_to_dbl_max(a, b, z):
+    """Reverse mode as accurate as forward mode up to the top of the range.
 
     The cotangent of ``exp(L)`` is the value itself, which the fraction's
-    recurrence amplified past the float range from about 1e305.
+    recurrence amplified past the float range from about 1e305; the tail's
+    sum multiplied by ``w0^b`` first did the same from about 1e297.
     """
     grad = jax.jit(jax.grad(sp.incomplete_beta, (0, 1)))
     got = [float(g) for g in grad(jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))]
@@ -869,29 +891,16 @@ def test_parameter_gradients_near_the_top_of_the_float_range(a, b, z):
 @pytest.mark.parametrize(
     ("a", "b", "z"),
     [
-        (8.0, -700.0, 0.6414),  # `_negative_b`'s tail, 3.8e307
-        (4.0, -1000.0, 0.51261),  # 1.78e308
-        (3.0, -1000.0, 0.512277),
-        (30.0, -250.0, 0.9376),  # `_large_a`'s tail, 9.8e297
-        (30.0, -250.0, 0.941189),  # 3.0e304
-        (50.0, -215.0, 0.96),
+        (8.0, -700.0, 0.6414),  # 3.8e307
+        (0.5, -331.60737594503814, 0.8758838145656314),  # 1.0e298
     ],
 )
-def test_reverse_mode_in_the_tail_up_to_dbl_max(a, b, z):
-    """Reverse mode as accurate as forward mode up to the top of the range.
+def test_forward_mode_in_the_negative_b_tail_near_dbl_max(a, b, z):
+    """The same by `jax.jacfwd`.
 
-    Scaled by ``w0^b`` alone, ``(w / w0)^b`` overflowed in the sum, and reverse
-    mode multiplied the sum's intermediates by ``w0^b`` first: ``nan`` from
-    about 1e297.
+    Scaled by ``w0^b`` alone, ``(w / w0)^b`` overflowed in the sum: ``inf`` and
+    ``nan`` here from about 1e297, so the per-point scale is needed.
     """
-    grad = jax.jit(jax.grad(sp.incomplete_beta, (0, 1)))
-    got = [float(g) for g in grad(jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))]
-    np.testing.assert_allclose(got, _mp_parameter_derivatives(a, b, z), rtol=2e-13)
-
-
-def test_forward_mode_in_the_negative_b_tail_near_dbl_max():
-    """The same at 3.8e307 by `jax.jacfwd`."""
-    a, b, z = 8.0, -700.0, 0.6414
     jac = jax.jacfwd(sp.incomplete_beta, (0, 1))
     got = [float(g) for g in jac(jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))]
     np.testing.assert_allclose(got, _mp_parameter_derivatives(a, b, z), rtol=2e-13)
@@ -1115,7 +1124,8 @@ def test_float32_parameter_with_a_python_float_differentiates(a, b):
 
     Every branch is traced under `lax.switch`; the rule scaling the tangents of
     `_large_a` and `_negative_b` must lift the parameters to the lanes' shape
-    first (a shape `ValueError` in `jax.jvp` otherwise), in every regime.
+    and dtype first (a shape or dtype error in `jax.jvp` otherwise), in every
+    regime.
     """
     f32 = jnp.float32
     got = jax.grad(lambda aa: sp.incomplete_beta(aa, b, 0.4))(f32(a))
