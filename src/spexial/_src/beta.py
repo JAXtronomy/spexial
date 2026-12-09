@@ -16,9 +16,11 @@ the complete beta function :math:`B(a, b)`.
 Why not just multiply
 ---------------------
 
-Because ``beta(a, b) * betainc(a, b, z)`` is `nan` for every :math:`b \le 0`.
-:math:`B(a, b)` has a pole there while the *product* is perfectly finite, so
-the reconstruction loses a domain the function itself has no trouble with --
+Because ``beta(a, b) * betainc(a, b, z)`` is `nan` for every :math:`b \le 0`:
+``betainc`` is `nan` for :math:`b < 0`, and at :math:`b = 0` the product is a
+pole of :math:`B(a, b)` times a zero. The integral itself is finite there for
+:math:`z < 1`, so the reconstruction loses a domain the function has no trouble
+with --
 and :math:`b \le 0` is not exotic, it is an ordinary slope in the double
 power-law density profiles this was written for.
 
@@ -67,8 +69,9 @@ truncation -- so more terms would not help there either.
 _UNROLL = 16
 """How far to unroll the series loops.
 
-Unrolling several-fold makes the small-z series several times faster for a
-small cost in compile time. Full unrolling (64) buys little more for a much
+Unrolling several-fold makes the small-z series faster, by a factor of a few
+over not unrolling, for a cost in compile time that a traced `a` or `b`
+gradient pays as well. Full unrolling (64) buys little more for a much
 longer compile, and a trace-time Python loop is no faster while compiling
 worse.
 """
@@ -94,6 +97,21 @@ floats, so Horner's rule keeps the argument's dtype and weak type. Shared by
 """
 
 
+@jax.custom_jvp
+def _expm1(x: AnyArray, /) -> AnyArray:
+    """``expm1(x)``, differentiated as ``e^x``.
+
+    JAX differentiates ``expm1(x)`` as ``expm1(x) + 1``, which is exactly 0 for
+    ``x`` below about -37 and carries a rounding error of ``eps e^-x`` just
+    above it, where the derivative is a small number that a mixed second
+    derivative needs to the last digit.
+    """
+    return jnp.expm1(x)
+
+
+_expm1.defjvps(lambda dx, _, x: jnp.exp(x) * dx)
+
+
 def _expm1_over(y: AnyArray, /) -> AnyArray:
     """``expm1(y) / y``, 1 at ``y = 0``, with exact derivatives of every order there.
 
@@ -106,7 +124,7 @@ def _expm1_over(y: AnyArray, /) -> AnyArray:
     series = _EXPRL_COEFFS[0]
     for c in _EXPRL_COEFFS[1:]:
         series = series * y_small + c
-    return jnp.where(small, series, jnp.expm1(y_large) / y_large)  # type: ignore[no-any-return]
+    return jnp.where(small, series, _expm1(y_large) / y_large)  # type: ignore[no-any-return]
 
 
 def _small_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
@@ -138,7 +156,9 @@ def _small_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
         return (total, z_pow * z, coeff * (k + 1.0 - b) / (k + 1.0)), None
 
     init = (jnp.zeros_like(z), jnp.ones_like(z), jnp.ones_like(a))
-    (total, _, _), _ = jax.lax.scan(step, init, jnp.arange(_NTERMS), unroll=_UNROLL)
+    (total, _, _), _ = jax.lax.scan(
+        jax.checkpoint(step), init, jnp.arange(_NTERMS), unroll=_UNROLL
+    )
     return z**a * total  # type: ignore[no-any-return]
 
 
@@ -176,9 +196,10 @@ def _large_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     """
     w = 1.0 - z
     # `_small_z(a, b, 1/2)` below looks like a scalar being recomputed per
-    # point, but computing it as a scalar and broadcasting is *slower*: XLA
-    # already folds the constant-array input, and doing it by hand breaks the
-    # fusion.
+    # point. With a traced `a` and `b` computing it once and broadcasting is
+    # no faster; with concrete ones it reads less memory, but a scalar built
+    # with an explicit dtype is strongly typed, which would change the weak type
+    # of the output for a Python-float `z`. So it takes `w`'s dtype and weak type.
     tail = _expand_from(a, b, w, 0.5, wide_b=False)
     return _small_z(a, b, jnp.full_like(w, 0.5)) + tail  # type: ignore[no-any-return]
 
@@ -291,7 +312,7 @@ def _expand_parts(
         # Divided per point, not folded into one scalar coeff / s: reverse mode
         # would then form the cotangent ct * (w0^m - w_m) before the 1 / s^2
         # that tames it, and overflow where the value is finite but huge
-        # (5.7e306 at a = 12, b = -200, z = 0.97).
+        # (about 1e302 at a = 12, b = -200, z = 0.97).
         in_coeff = jnp.where(in_band, 0.0, coeff)
         total = total + in_coeff * ((w0_term - w_m) / jnp.where(in_band, 1.0, s))
         near_coeff = jnp.where(in_band, coeff, near_coeff)
@@ -395,7 +416,7 @@ def _continued_fraction(
     # `lax.switch`, which compiles every branch, so this is compiled whenever
     # either is traced. Unrolled 16-fold it made a second ``b``-derivative
     # compile far more slowly, for no runtime gain.
-    (_, _, h), _ = jax.lax.scan(step, init, jnp.arange(1, steps + 1))
+    (_, _, h), _ = jax.lax.scan(jax.checkpoint(step), init, jnp.arange(1, steps + 1))
     return h  # type: ignore[no-any-return]
 
 
@@ -457,8 +478,11 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     endpoint = (z == 0) | (z == 1)
     zs = jnp.where(z == 0, 0.5 * x0, jnp.where(z == 1, 0.5 * (1.0 + x0), z))
     log_front = a * jnp.log(zs) + b * _log1m(zs)
-    first = jnp.where(swap, b, a)
-    h = _continued_fraction(first, jnp.where(swap, a, b), jnp.where(swap, 1.0 - zs, zs))
+    # In z's dtype: a weak float64 per-lane array would run the whole recurrence
+    # in float64 for a float32 z under x64.
+    first = jnp.where(swap, b, a).astype(z.dtype)
+    second = jnp.where(swap, a, b).astype(z.dtype)
+    h = _continued_fraction(first, second, jnp.where(swap, 1.0 - zs, zs))
     log_term = log_front + jnp.log(h / first)
     term = jnp.where(endpoint, 0.0, jnp.exp(log_term))
     # B(a, b) - term, as B(a, b) (1 - term / B(a, b)) with the ratio from the
@@ -467,7 +491,7 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # B(301, 1000), 2.4% high. The endpoint's term is a genuine 0.
     log_complete = _complete_beta(a, b)
     ratio = jnp.where(endpoint, -jnp.inf, log_term - log_complete)
-    reflected = -jnp.exp(log_complete) * jnp.expm1(ratio)
+    reflected = -jnp.exp(log_complete) * _expm1(ratio)
     out = jnp.where(swap, reflected, term)
     # Past b ~ 1/eps the switch point x0 is below eps, `1 - x0` rounds to 1, and
     # the reflected fraction's first denominator is exactly zero. Long before
@@ -759,12 +783,14 @@ _SERIES, _CONTINUED_FRACTION, _LARGE_A, _NEGATIVE_B, _EITHER = 0, 1, 2, 3, 4
 """
 
 
-def _branch_index(a: ScalarLike, b: ScalarLike, /) -> ScalarLike:
+def _branch_index(
+    a: ScalarLike, b: ScalarLike, /, where: Callable[..., Any] = jnp.where
+) -> ScalarLike:
     """Return the branch index (`_SERIES`, `_LARGE_A`, ...) for ``a`` and ``b``."""
-    large_a = jnp.where(b >= _CF_A_B_MIN, _CONTINUED_FRACTION, _LARGE_A)
-    small_a = jnp.where(b < _NEG_B_FROM, _NEGATIVE_B, _SERIES)
-    return jnp.where(  # type: ignore[no-any-return]
-        b > _CF_FROM, _CONTINUED_FRACTION, jnp.where(a > _CF_A_FROM, large_a, small_a)
+    large_a = where(b >= _CF_A_B_MIN, _CONTINUED_FRACTION, _LARGE_A)
+    small_a = where(b < _NEG_B_FROM, _NEGATIVE_B, _SERIES)
+    return where(  # type: ignore[no-any-return]
+        b > _CF_FROM, _CONTINUED_FRACTION, where(a > _CF_A_FROM, large_a, small_a)
     )
 
 
@@ -777,14 +803,10 @@ def _branch(a: ScalarLike, b: ScalarLike, /) -> int:
     """
     if isinstance(a, jax.core.Tracer) or isinstance(b, jax.core.Tracer):
         return _EITHER
-    # Plain Python floats, mirroring `_branch_index`: comparing a concrete jax
-    # array would be staged into an enclosing `jit` trace and give a tracer.
-    a, b = float(a), float(b)
-    if b > _CF_FROM:
-        return _CONTINUED_FRACTION
-    if a > _CF_A_FROM:
-        return _CONTINUED_FRACTION if b >= _CF_A_B_MIN else _LARGE_A
-    return _NEGATIVE_B if b < _NEG_B_FROM else _SERIES
+    # Plain Python floats through NumPy, the same table as `_branch_index`:
+    # comparing a concrete jax array would be staged into an enclosing `jit`
+    # trace and give a tracer.
+    return int(_branch_index(float(a), float(b), np.where))
 
 
 def _incomplete_beta_impl(
@@ -829,7 +851,7 @@ derivatives cancel.
 _LOG1P_UPTO = 0.3
 """Below this ``z``, `_log1m` uses ``log1p(-z)``; above it, ``log(1 - z)``.
 
-XLA's CPU ``log1p`` is off by hundreds of ulp for arguments in
+XLA's CPU ``log1p`` is off by many ulp for arguments in
 ``(-0.42, -0.3)``, and the closed form multiplies that by ``|b L|``
 (`test_a_eq_1_in_the_log1p_band`). From ``z = 0.3`` up, ``1 - z`` is exact to
 within half an ulp, and `_log1m` adds back that half ulp, so ``log`` of it is
@@ -958,25 +980,7 @@ def _a_eq_1_jvp(
 
     # The integrand at the endpoint, as for the series -- here (1-z)^(b-1).
     if not isinstance(z_dot, SymbolicZero):
-        if isinstance(b, jax.core.Tracer):
-            # `b` may itself be differentiated, so write the power so that its
-            # `b`-derivative carries an accurate `log(1 - z)` (`_log1m`), not
-            # `log` of a rounded `1 - z`, which loses digits as z -> 0. At z = 1
-            # itself `pow` takes over, by a double `where`: the logarithm is
-            # `-inf` there, and any clamp of it differentiates as `0 * -inf`,
-            # making the second and third z-derivatives `nan`.
-            z_arr = jnp.asarray(z)
-            inside = z_arr != 1.0
-            via_log = jnp.exp((b - 1.0) * _log1m(jnp.where(inside, z_arr, 0.0)))
-            integrand = jnp.where(inside, via_log, _pow(1.0 - z_arr, b - 1.0))
-        else:
-            # A concrete `b` has no derivative to get wrong, and as a constant
-            # exponent XLA can simplify `pow` (to a reciprocal at b = 0, a square
-            # root at b = 3/2), which `exp(... log1p)` would hide from it.
-            # `_pow`, not `**`: its z-derivatives at z = 1 are exact for an
-            # integer b - 1 >= 0, where `**` made them `nan` (GH-73).
-            integrand = _pow(1.0 - z, b - 1.0)
-        tangent_out = tangent_out + integrand * z_dot
+        tangent_out = tangent_out + _integrand(1.0, b, z) * z_dot
 
     # Elementary, so autodiff of the closed form is cheap and exact; the series
     # near b = 0 keeps every order right at the removable singularity.
@@ -1009,9 +1013,10 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
     the complete beta function :math:`B(a, b)`.
 
     Reconstructing this as ``beta(a, b) * betainc(a, b, z)`` works only for
-    :math:`b > 0`. At :math:`b \le 0` the complete beta function has a pole
-    while the product does not, so that route returns `nan` over a domain this
-    function handles without difficulty.
+    :math:`b > 0`. For :math:`b \le 0` ``betainc`` is `nan` (or, at
+    :math:`b = 0`, pairs a pole of the complete beta function with a zero), so
+    that route returns `nan` over a domain this function handles without
+    difficulty.
 
     Parameters
     ----------
@@ -1251,13 +1256,17 @@ def _incomplete_beta_jvp(
     # differentiation is with respect to position at fixed a and b. When it does
     # run, the primal comes from the same `jvp`, not a second evaluation.
     #
-    # It is checkpointed. Reverse-mode through `_dispatch`'s `switch` makes
-    # every branch emit the same set of residuals, zero-filling the others', so
-    # the series branch would allocate the continued fraction's per-step carries
-    # (64 x the points) just to discard them. Checkpointed, its residuals are
-    # its inputs. That makes the a/b gradient faster and the second-derivative
-    # compile shorter. Only this `jvp`: checkpointing the whole core also
-    # recomputed the primal in a z-gradient.
+    # It is checkpointed, and so is each scan step. Reverse-mode through
+    # `_dispatch`'s `switch` makes every branch emit the same set of residuals,
+    # zero-filling the others', so the series branch would allocate the
+    # continued fraction's per-step carries (64 x the points) just to discard
+    # them; checkpointed, its residuals are its inputs. Inside the recomputed
+    # forward pass a scan would still store every step's intermediates, so the
+    # steps are checkpointed too and only the carry is kept per step
+    # (`test_traced_gradient_keeps_one_carry_per_step`). That makes the a/b
+    # gradient faster and its memory and second-derivative compile smaller. Only
+    # this `jvp`: checkpointing the whole core also recomputed the primal in a
+    # z-gradient.
     a_zero, b_zero = isinstance(a_dot, SymbolicZero), isinstance(b_dot, SymbolicZero)
     if a_zero and b_zero:
         # Through the custom JVP itself, not the implementation: differentiated

@@ -1275,3 +1275,66 @@ def test_half_precision_through_the_traced_branch_dispatch(dtype):
         4.0
     )
     np.testing.assert_allclose(float(ga), float(ge), rtol=1e-1)
+
+
+@pytest.mark.parametrize("argnum", [0, 1])
+@pytest.mark.parametrize(
+    ("a", "b", "z"),
+    [
+        (2.0, 12.0, 0.99),
+        (2.0, 12.0, 0.999),
+        (5.0, 14.0, 0.99),
+        (0.5, 30.0, 0.7),
+        (2.0, 0.45, 1 - 2.0**-53),
+        (2.0, 0.3, 1 - 1e-15),
+    ],
+)
+def test_mixed_derivative_with_a_parameter_first(argnum, a, b, z):
+    """``d/da d/dz B = ln z * z^(a-1) (1-z)^(b-1)``; ``b`` has ``ln(1-z)`` instead.
+
+    JAX differentiates ``expm1(x)`` as ``expm1(x) + 1``, which is exactly 0 for
+    ``x`` below about -37 and carries ``eps e^-x`` above it. The large-``b``
+    reflected value and the series' ``expm1(y) / y`` used it, and the ``b``-then-
+    ``z`` derivative came out 0 where the truth is -4.6e-22 at (2, 12, 0.99), and
+    wrong by 1e-10 at ``b = 0.45``.
+    """
+    with mp.workdps(50):
+        a_, b_, z_ = mp.mpf(a), mp.mpf(b), mp.mpf(z)
+        log = mp.log(z_) if argnum == 0 else mp.log(1 - z_)
+        expect = float(log * z_ ** (a_ - 1) * (1 - z_) ** (b_ - 1))
+    args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
+    for jac in (jax.jacfwd, jax.jacrev):
+        got = float(jac(jac(sp.incomplete_beta, argnum), 2)(*args))
+        np.testing.assert_allclose(got, expect, rtol=1e-11)
+
+
+def test_traced_gradient_keeps_one_carry_per_step():
+    """Reverse mode over the scans keeps the carry per step, not every intermediate.
+
+    Inside the checkpointed forward pass a scan stores each step's intermediates
+    unless the step is itself checkpointed: that was several times this bound
+    for every regime.
+    """
+    n = 2000
+    z = jnp.linspace(0.01, 0.99, n)
+    grad = jax.jit(jax.grad(lambda a, b: sp.incomplete_beta(a, b, z).sum(), (0, 1)))
+    memory = grad.lower(jnp.asarray(2.0), jnp.asarray(1.5)).compile().memory_analysis()
+    assert memory.temp_size_in_bytes < 16_000 * n
+
+
+@pytest.mark.parametrize(
+    ("dtype", "a", "b"),
+    [
+        ("float64", 20.0, -1e290),
+        ("float64", 9.0, -1e290),
+        ("float64", 2.0, -1e290),
+        ("float32", 20.0, -1e20),
+        ("float32", 2.0, -1e20),
+    ],
+)
+def test_overflow_is_inf_for_extreme_negative_b(dtype, a, b):
+    """The value is ``+inf``, not ``0`` or ``nan``, out to the documented ``b``."""
+    got = sp.incomplete_beta(
+        jnp.asarray(a, dtype), jnp.asarray(b, dtype), jnp.asarray(0.5, dtype)
+    )
+    assert np.isposinf(float(got))
