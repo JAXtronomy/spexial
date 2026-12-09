@@ -131,7 +131,7 @@ It is also the roadmap. A function upstream covers everywhere `spexial` supports
     Gradient cost vs differentiating our own series: speed 0.007x (142.9x better), memory 0.0144x (69.4x better).
 
 `sech`
-:   Neither numpy, JAX nor scipy has `sech`; `1 / cosh(x)` has a `nan` gradient from |x| = 710. The row exists for correctness, not cost: the hand-written rule keeps 3.1x less residual memory and a third of the flops per point of differentiating the value form, which also loses accuracy near 0. Its wall time is at most about 1.8x that of differentiating the value form, depending on the size and the threading: at 1,000 points, which `benchmarks/test_derivatives.py` uses, the timings are within noise of each other.
+:   Neither numpy, JAX nor scipy has `sech`; `1 / cosh(x)` has a `nan` gradient from |x| = 710.5. The row exists for correctness, not cost. Its wall time is at most about 1.8x that of differentiating the value form, depending on the size and the threading: at 1,000 points, which `benchmarks/test_derivatives.py` uses, the timings are within noise of each other.
 
     Derivative: `-sech(x) tanh(x)`.
 

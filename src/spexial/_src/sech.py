@@ -1,8 +1,4 @@
-"""The hyperbolic secant, with a gradient that stays finite and accurate.
-
-Neither NumPy, `jax.numpy` nor `scipy.special` has `sech`; see `sech` for why
-``1 / jnp.cosh(x)`` is not enough and what this does instead.
-"""
+"""The hyperbolic secant."""
 
 __all__ = ["sech"]
 
@@ -23,7 +19,7 @@ def sech(x: AnyArrayLike, /) -> AnyArray:
     test suite uses.
 
     Written ``1 / jnp.cosh(x)`` the value is only good to about :math:`6\times10^{-14}`
-    in float64 and the gradient is `nan` from :math:`|x| \approx 710` (89 in
+    in float64 and the gradient is `nan` from :math:`|x| \approx 710.5` (89.4 in
     float32), and wrong before that. This evaluates :math:`2/(e + 1/e)` with
     :math:`e = \exp(|x|)`, which loses nothing to the overflow of `e`: it gives
     the correct limit 0. The derivative :math:`-\mathrm{sech}(x)\tanh(x)` is
@@ -83,10 +79,8 @@ def sech(x: AnyArrayLike, /) -> AnyArray:
 @sech.defjvp
 def _sech_jvp(primals: tuple[Any], tangents: tuple[Any]) -> tuple[AnyArray, AnyArray]:
     r""":math:`\mathrm{sech}'(x) = -\mathrm{sech}(x)\tanh(x)`, by hand."""
-    # `jvp` and `jacfwd` hand the rule a bare Python float.
-    (x,), (dx,) = (jnp.asarray(v) for v in primals), tangents
+    (x,), (dx,) = primals, tangents  # a bare Python float reaches the rule as one
     xw = as_float(x, keep_weak=True)
     s = sech(xw)
-    return cast_like(s, x), cast_like(
-        -s * jnp.tanh(xw) * jnp.asarray(dx).astype(xw.dtype), x
-    )
+    t = -s * jnp.tanh(xw) * as_float(dx, keep_weak=True)
+    return cast_like(s, x), cast_like(t, x)

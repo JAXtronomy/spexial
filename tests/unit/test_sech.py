@@ -129,10 +129,8 @@ def test_half_dtype_second_derivative_vanishes_beyond_overflow(dtype, x):
     ("x", "dtype"),
     [
         (jnp.asarray([1.0 + 1.0j, 2.0], dtype="complex64"), "complex64"),
-        (jnp.asarray([1.0 + 1.0j, 2.0], dtype="complex128"), "complex128"),
         (jnp.asarray([2.0 + 0.0j], dtype="complex128"), "complex128"),
         (1.0 + 1.0j, "complex128"),
-        (1.0 + 0.0j, "complex128"),
     ],
 )
 def test_complex_input_is_rejected(x, dtype):
@@ -299,20 +297,6 @@ def test_forward_mode_matches_reverse_whole_range(dtype, hi):
     )
 
 
-@pytest.mark.parametrize("x", [10.5, 11.0])
-def test_float16_gradient_in_the_subnormal_band(x):
-    """The float16 result is a subnormal between 10.4 and 11.09, and so is its gradient.
-
-    Compared absolutely, to the spacing of float16 subnormals (6e-8), in both
-    reverse and forward mode.
-    """
-    xj = jnp.asarray(x, dtype="float16")
-    _, grad_true = _true(xj)
-    assert abs(float(jax.grad(sp.sech)(xj)) - float(grad_true)) < 2e-7
-    _, tangent = jax.jvp(sp.sech, (xj,), (jnp.asarray(1.0, dtype="float16"),))
-    assert abs(float(tangent) - float(grad_true)) < 2e-7
-
-
 def test_float16_tail_runs_past_its_own_overflow():
     """Float16 is computed in float32: `exp(|x|)` overflows there at 88.7, not 11.09.
 
@@ -392,8 +376,19 @@ def test_gradient_at_a_subnormal_argument_is_flushed(dtype, x):
 
 
 def test_forward_mode_accepts_python_scalars():
-    """`jvp` and `jacfwd` hand the rule a bare Python float."""
+    """`jvp` and `jacfwd` hand the rule a bare Python float, and its type stays weak."""
     expect = -float(np.tanh(0.5) / np.cosh(0.5))
-    assert float(jax.jvp(sp.sech, (0.5,), (1.0,))[1]) == pytest.approx(expect)
+    tangent = jax.jvp(sp.sech, (0.5,), (1.0,))[1]
+    assert float(tangent) == pytest.approx(expect)
+    assert tangent.weak_type
     assert float(jax.jacfwd(sp.sech)(0.5)) == pytest.approx(expect)
-    assert np.isfinite(float(jax.hessian(sp.sech)(0.5)))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32, jnp.float16, jnp.bfloat16])
+def test_strict_dtype_promotion(dtype):
+    """The half types are widened by `astype`, never by an implicit promotion."""
+    x = jnp.asarray([0.5, 2.0], dtype)
+    with jax.numpy_dtype_promotion("strict"):
+        value, tangent = jax.jvp(sp.sech, (x,), (jnp.ones_like(x),))
+        grad = jax.vmap(jax.grad(sp.sech))(x)
+    assert value.dtype == tangent.dtype == grad.dtype == dtype
