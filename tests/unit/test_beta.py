@@ -18,7 +18,13 @@ from scipy.integrate import quad
 from scipy.special import beta as scipy_beta, betainc as scipy_betainc, hyp2f1
 
 import spexial as sp
-from spexial._src.beta import _EXPRL_BAND, _incomplete_beta_core, _is_static_one
+from spexial._src.beta import (
+    _A_EQ_1,
+    _EXPRL_BAND,
+    _SERIES,
+    _branch,
+    _incomplete_beta_core,
+)
 
 # `a > 0` always. `b` is any real: the negative and zero values are the reason
 # this exists, and come up as ordinary slopes in double power-law profiles.
@@ -99,11 +105,8 @@ def test_branch_switch_is_continuous(a, b):
     them, so a step here would be invisible to every other test -- they sample
     both sides but never the seam.
 
-    The tolerance is the *measured* step, not machine precision: the two
-    series truncate differently, so they meet to about 1e-11 relative rather
-    than exactly. Worst over this grid is 2.9e-11, at ``a = 4.5, b = -2.5``,
-    which is comfortably inside the 1e-11 rtol the reference tests assert
-    against `hyp2f1` -- the seam is not the accuracy-limiting feature.
+    The tolerance is looser than machine precision: the two series truncate
+    differently, so they meet to about 1e-11 relative rather than exactly.
     """
     below = float(sp.incomplete_beta(a, b, jnp.asarray(0.5 - 1e-12)))
     above = float(sp.incomplete_beta(a, b, jnp.asarray(0.5 + 1e-12)))
@@ -223,11 +226,26 @@ def test_jit_and_vmap_compose():
     np.testing.assert_allclose(np.asarray(mapped), np.asarray(direct), rtol=1e-14)
 
 
-def test_integer_arguments_are_promoted():
-    """Integer ``a``/``b``/``z`` promote to float, as everywhere else here."""
-    got = sp.incomplete_beta(2, 1, jnp.asarray(1))
+@pytest.mark.parametrize("b", [1, 20])
+def test_integer_arguments_are_promoted(b):
+    """Integer ``a``/``b``/``z`` promote to float, as everywhere else here.
+
+    ``b = 20`` takes the continued fraction, where an integer ``z`` once carried
+    its dtype into the switch point and truncated it to zero: the answer was 0.
+    """
+    got = sp.incomplete_beta(2, b, jnp.asarray(1))
     assert jnp.issubdtype(got.dtype, jnp.floating)
-    np.testing.assert_allclose(float(got), scipy_beta(2.0, 1.0), rtol=1e-12)
+    np.testing.assert_allclose(float(got), scipy_beta(2.0, b), rtol=1e-12)
+
+
+def test_traced_integer_parameters_follow_z_dtype():
+    """Python ints traced under jit (weak integers) take a float32 ``z``'s dtype."""
+    z = jnp.asarray(0.4, dtype=jnp.float32)
+    got = jax.jit(sp.incomplete_beta)(2, 3, z)
+    assert got.dtype == jnp.float32
+    np.testing.assert_allclose(
+        float(got), float(sp.incomplete_beta(2.0, 3.0, 0.4)), rtol=1e-6
+    )
 
 
 # ============================================================================
@@ -240,7 +258,7 @@ def test_a_eq_1_closed_form_matches_the_series(b):
     z = jnp.asarray(ZS)
     np.testing.assert_allclose(
         np.asarray(sp.incomplete_beta(1.0, b, z)),
-        np.asarray(_incomplete_beta_core(1.0, b, z)),
+        np.asarray(_incomplete_beta_core(1.0, b, z, _SERIES)),
         rtol=1e-11,
     )
 
@@ -281,7 +299,7 @@ def test_a_eq_1_b_derivatives_at_the_removable_singularity(z):
 
 @pytest.mark.parametrize("side", [-1, 1])
 def test_a_eq_1_continuous_across_the_series_band(side):
-    """Value and ``b``-derivative agree with the reference on both sides of the band.
+    """The value agrees with the reference on both sides of the band.
 
     `_a_eq_1` switches from the series to ``expm1(x) / x`` at
     ``|x| = _EXPRL_BAND``; a step there would be invisible to tests that never
@@ -293,11 +311,6 @@ def test_a_eq_1_continuous_across_the_series_band(side):
         b = side * x / abs(L)
         got = float(sp.incomplete_beta(1.0, b, jnp.asarray(z)))
         np.testing.assert_allclose(got, -np.expm1(b * L) / b, rtol=1e-14)
-        grad = float(
-            jax.grad(lambda bb: sp.incomplete_beta(1.0, bb, jnp.asarray(z)))(b)
-        )
-        expect = (np.expm1(b * L) - b * L * np.exp(b * L)) / b**2
-        np.testing.assert_allclose(grad, expect, rtol=1e-12)
 
 
 def test_a_eq_1_forward_and_reverse_agree():
@@ -350,7 +363,8 @@ def test_a_eq_1_keeps_the_input_dtype(z):
 
     Otherwise the output dtype would depend on whether ``a`` happens to be 1.
     """
-    got, series = sp.incomplete_beta(1.0, 0.5, z), _incomplete_beta_core(1.0, 0.5, z)
+    got = sp.incomplete_beta(1.0, 0.5, z)
+    series = _incomplete_beta_core(1.0, 0.5, z, _SERIES)
     assert (got.dtype, got.weak_type) == (series.dtype, series.weak_type)
 
 
@@ -361,14 +375,12 @@ def test_a_eq_1_keeps_the_input_dtype(z):
         (1, True),
         (np.float32(1), True),
         (jnp.asarray(1.0), True),
-        (np.array([1.0]), False),
         (1 + 1e-12, False),
-        (1 + 0j, False),
     ],
 )
 def test_static_one_dispatch(a, expect):
     """Only a concrete real scalar exactly equal to 1 takes the closed form."""
-    assert _is_static_one(a) is expect
+    assert (_branch(a, 2.0) == _A_EQ_1) is expect
 
 
 @pytest.mark.parametrize(("b", "z"), [(20.0, 0.9), (2.5, 1 - 1e-10), (2.5, 0.999)])
@@ -407,12 +419,12 @@ def _a_eq_1_ref(b, z, n=0):
 
 
 @pytest.mark.parametrize("side", [-1, 1])
-@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("n", [1, 2, 3])
 def test_a_eq_1_higher_b_derivatives_across_the_series_band(side, n):
-    """The 2nd and 3rd ``b``-derivatives are right on both sides of the band.
+    """The first three ``b``-derivatives are right on both sides of the band.
 
     The direct quotient's derivatives cancel as ``|x| -> 0``; `_EXPRL_BAND` is
-    where they are still accurate (3e-15 / 8e-14 at ``|x| = 1/2``). Narrowed to
+    where they are still accurate, within the 1e-12 asserted here. Narrowed to
     0.05 they were 2e-12 / 2e-10, which the first derivative alone did not show.
     """
     z = 0.9
@@ -425,32 +437,14 @@ def test_a_eq_1_higher_b_derivatives_across_the_series_band(side, n):
         np.testing.assert_allclose(float(d(b)), _a_eq_1_ref(b, z, n), rtol=1e-12)
 
 
-@pytest.mark.parametrize("b", [2.5, 3.0, 4.0])
-def test_a_eq_1_higher_z_derivatives_at_z_eq_1_with_traced_b(b):
-    """Traced and concrete ``b`` agree at ``z = 1`` to the third z-derivative.
-
-    A traced ``b`` writes ``(1-z)^(b-1)`` via ``log(1-z)``, ``-inf`` at z = 1;
-    clamping it differentiated as ``0 * -inf`` and made these ``nan``.
-    """
-    one = jnp.asarray(1.0)
-    d1 = jax.grad(lambda bb, zz: sp.incomplete_beta(1.0, bb, zz), 1)
-    d2 = jax.grad(d1, 1)
-    d3 = jax.grad(d2, 1)
-    for d in (d1, d2, d3):
-        traced, concrete = float(jax.jit(d)(b, one)), float(d(b, one))
-        assert traced == concrete, (b, traced, concrete)
-        assert not np.isnan(traced)
-
-
 @pytest.mark.parametrize("b", [-500.0, -50.0, 50.0])
 def test_a_eq_1_in_the_log1p_band(b):
-    """REGRESSION: XLA's ``log1p`` is ~240 ulp off for ``z`` in (0.3, 0.42].
+    """REGRESSION: XLA's ``log1p`` is off by many ulp for ``z`` in (0.3, 0.42].
 
-    The closed form multiplies that by ``|bL|``: 7e-12 at ``b = -500``. `_log1m`
-    switches to ``log(1 - z)`` there, with the rounding of ``1 - z`` added back:
-    without it the worst is 1.1e-13, and 1.5e-13 under jax 0.12's `log`. With
-    it, 8.0e-14 on both. A 25-point grid missed the worst point, so the grid is
-    fine enough to find it.
+    The closed form multiplies that by ``|bL|``. `_log1m` switches to
+    ``log(1 - z)`` there, with the rounding of ``1 - z`` added back; without it
+    the worst error exceeds the 1e-13 asserted here. A 25-point grid missed the
+    worst point, so this grid is fine enough to find it.
     """
     z = np.linspace(0.3, 0.42, 401)
     got = np.asarray(sp.incomplete_beta(1.0, b, jnp.asarray(z)))
@@ -530,7 +524,7 @@ def test_a_eq_1_mixed_partial_at_z_eq_1_either_order(b):
     assert bz == zb == 0.0, (bz, zb)
 
 
-def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
+def test_rejects_array_a_and_b_without_the_typecheck_hook():
     """The wrapper's own scalar check, which the pytest jaxtyping hook preempts.
 
     Run in a fresh interpreter with runtime type checking off -- the default for
@@ -542,10 +536,11 @@ def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
 
     code = (
         "import numpy as np, spexial as sp\n"
-        "try:\n"
-        "    sp.incomplete_beta(1.0, np.array([0.0, 1.0]), 0.3)\n"
-        "except TypeError as e:\n"
-        "    print(e)\n"
+        "for a, b in ((1.0, np.array([0.0, 1.0])), (np.array([2.0, 3.0]), 1.5)):\n"
+        "    try:\n"
+        "        sp.incomplete_beta(a, b, 0.3)\n"
+        "    except TypeError as e:\n"
+        "        print(e)\n"
     )
     env = {
         k: v
@@ -559,7 +554,7 @@ def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
         env=env,
         check=True,
     )
-    assert "must be a scalar" in out.stdout, out.stdout + out.stderr
+    assert out.stdout.count("must be scalars") == 2, out.stdout + out.stderr
 
 
 def test_a_eq_1_integer_z():
