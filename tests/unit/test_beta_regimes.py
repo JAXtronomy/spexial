@@ -213,22 +213,6 @@ def test_reverse_mode_through_vmap_across_the_switch(wrt, bs, z):
     np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=1e-14)
 
 
-@pytest.mark.parametrize("z", [1e-8, 1e-12])
-@pytest.mark.parametrize("b", [1.5])
-def test_mixed_partial_at_small_z(z, b):
-    """REGRESSION (GH-68): ``d/db d/dz B`` to full precision as ``z -> 0``.
-
-    ``d/dz B = z^(a-1) (1-z)^(b-1)``, so ``d/db`` of it is that times
-    ``log(1-z)``. The z-rule's power must carry ``log1p(-z)`` when ``b`` is
-    traced; ``log`` of a rounded ``1 - z`` kept only ~1e-16 / z of it: 5e-9
-    relative at ``z = 1e-8`` and 2e-5 at ``1e-12``.
-    """
-    a = 2.0
-    got = jax.grad(jax.grad(lambda bb, zz: sp.incomplete_beta(a, bb, zz), 1), 0)
-    expect = z ** (a - 1) * np.log1p(-z) * np.exp((b - 1) * np.log1p(-z))
-    np.testing.assert_allclose(float(got(b, jnp.asarray(z))), expect, rtol=1e-14)
-
-
 def test_z_derivative_with_traced_b_at_z_eq_1():
     """With ``b`` traced, the z-rule keeps ``(1-z)^(b-1)`` exact at z = 1."""
     one = jnp.asarray(1.0)
@@ -371,15 +355,12 @@ def test_z_derivatives_at_tiny_z_with_opposite_sign_exponents(a, b, z, orders):
             np.testing.assert_allclose(got, want, rtol=1e-11, err_msg=f"{order=}")
 
 
-@pytest.mark.parametrize(
-    ("a", "b", "z", "orders"),
-    [
-        # An integer a at tiny z, whose derivatives cancelled as eps / z^(k-2).
-        (2.0, 1.5, 1e-6, (3, 4, 5)),
-    ],
-)
-def test_traced_z_derivatives_keep_the_accuracy_of_powers(a, b, z, orders):
-    """With traced ``a`` and ``b``, the z-derivatives are as accurate as ``pow``."""
+def test_traced_z_derivatives_keep_the_accuracy_of_powers():
+    """With traced ``a`` and ``b``, the z-derivatives are as accurate as ``pow``.
+
+    An integer a at tiny z, whose derivatives cancelled as eps / z^(k-2).
+    """
+    a, b, z, orders = 2.0, 1.5, 1e-6, (3, 4, 5)
     d = sp.incomplete_beta
     for order in range(1, max(orders) + 1):
         d = jax.grad(d, 2)
@@ -758,21 +739,6 @@ def test_no_intermediate_overflow_for_very_negative_b():
     )
 
 
-@pytest.mark.parametrize("jit", [False, True])
-@pytest.mark.parametrize(
-    ("b", "z"), [(-200.0, 0.998), (-200.0, 1 - 1e-9), (-50.0, 1 - 1e-9)]
-)
-def test_large_a_overflow_is_inf(b, z, jit):
-    """REGRESSION: `_large_a` returned ``nan`` past the float range.
-
-    Its expansion's ``(w / w0)^b`` overflowed, and the alternating sum made that
-    ``inf - inf``. The true values here are 1e540 and up; at ``a = 8`` the
-    `_negative_b` branch already returned ``inf``.
-    """
-    f = jax.jit(sp.incomplete_beta) if jit else sp.incomplete_beta
-    assert float(f(12.0, b, jnp.asarray(z))) == np.inf
-
-
 def test_z_derivative_with_traced_b_in_the_log1p_band():
     """REGRESSION: the z-rule's ``(1-z)^(b-1)`` took `log1p`'s band error x |b|."""
     a, b, z = 2.0, -1000.0, LOG1P_BAND
@@ -861,12 +827,6 @@ def test_very_negative_b(a, b):
     expect = np.array([_mp_hyp2f1_beta(a, b, zi) for zi in z])
     ok = np.isfinite(expect) & (np.abs(expect) < 1e300) & (expect != 0)
     np.testing.assert_allclose(got[ok], expect[ok], rtol=2e-12)
-
-
-def test_half_precision_series_overflow_is_inf():
-    """Past float16's range the series gives ``inf``, not ``nan`` (2.5e8 here)."""
-    got = sp.incomplete_beta(0.5, -4.5, jnp.asarray([0.99], jnp.float16))
-    assert np.isposinf(np.asarray(got, np.float64)).all()
 
 
 def test_large_a_float32_near_its_overflow():

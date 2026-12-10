@@ -613,7 +613,7 @@ def _negative_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     the fraction's :math:`a`-derivative loses digits near
     :math:`z = 1` (:math:`(0.16, -8.716, 1 - 10^{-9})`), and the tail's is tested
     to rtol :math:`2\times10^{-13}` there
-    (`test_parameter_gradients_large_a_and_negative_b`). Below :math:`z = 1/2`
+    (`test_reverse_mode_parameter_gradients`). Below :math:`z = 1/2`
     the fraction's :math:`a`-derivative still loses digits as :math:`1/a` grows,
     several of them by :math:`a = 0.01`. The terms are formed in log space, as
     in `_large_b`, so a huge value that is still representable does not
