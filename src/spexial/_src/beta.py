@@ -719,8 +719,12 @@ r"""Relative distance above the split where `_split_at` hands over to the tail.
 Closer to the split the tail is a small difference of larger terms, and its
 third mixed derivatives (``a``, then ``z``, then ``z``) lose about
 :math:`\epsilon/\delta` of relative accuracy, :math:`\delta` the distance
-(6e-5 at :math:`\delta = 10^{-12}`, 1e-13 from :math:`10^{-4}`). The fraction
-itself, held at ``z``, is accurate there: it converges a little past the split.
+(6e-5 at :math:`\delta = 10^{-12}`, about 10^{-12} at :math:`10^{-4}`). The
+fraction itself, held at ``z``, is accurate there: it converges a little past
+the split. At most a tenth of the tail's width :math:`w_0 = 1 - s` though: for
+:math:`a` past about :math:`10^4` that width is the same size as the margin, and
+a fraction held at ``z`` that far past its switch point is wrong (an error of
+0.45 at :math:`(21000, 0.05, 1 - 10^{-8})`).
 """
 
 
@@ -757,18 +761,9 @@ def _split_at(
     so that no ``0 * -inf`` reaches the parameter derivatives.
     """
     pole = (z == 1.0) & (b <= 0)
-    above = z > split * (1.0 + _SPLIT_MARGIN)
+    above = z > split + jnp.minimum(_SPLIT_MARGIN * split, 0.1 * w0)
     w = jnp.where(above, 1.0 - z, w0)
     tail = _expand_from(a, b, w, w0, wide_b=True)
-    # A point whose tail is not positive goes to the fraction, at z itself:
-    # the first ulps above the split, where the tail's alternating sum rounds
-    # to 0 or below. There its value and tangent are 0, while the fraction is
-    # held at the split, so d/dz d/da and d/dz d/db came out 0 -- an ulp above
-    # 12/14 at (12, -0.5). The fraction converges there: past the split, but
-    # below its own switch point. Not the pole (z = 1, b <= 0), which keeps its
-    # own handling below: at the fraction its log(1 - z) put `nan` into the
-    # batch's shared a/b gradients. The tail is the one computed for the sum.
-    above = above & ((jax.lax.stop_gradient(tail) > 0) | pole)
     at_0 = z == 0
     # At z = 0, a point below the split where z^a (1-z)^b cannot overflow
     # (|b| x <= 1/2): at the split itself (1 - s)^b overflowed for very negative
@@ -1254,8 +1249,7 @@ def _incomplete_beta_jvp(
 
     # d/dz B(a, b, z) = z^(a-1) (1-z)^(b-1): the integrand at the endpoint.
     if not isinstance(z_dot, SymbolicZero):
-        a_one = 1.0 if branch == _A_EQ_1 else a  # literal, so `_integrand` stays static
-        tangent_out = tangent_out + _integrand(a_one, b, z) * z_dot
+        tangent_out = tangent_out + _integrand(a, b, z) * z_dot
 
     return primal_out, tangent_out
 
@@ -1306,11 +1300,11 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     log_z, log_1mz = jnp.log(inner_z), _log1m(inner_z)
     # Where both factors are in range, form them apart: the exponential spends
     # |log product| * eps on its round trip (23 eps at (3, -5, 0.99) with traced
-    # b), the powers about one ulp each. `1 - z` is exact above 1/2; below it
+    # b), the powers about one ulp each. `1 - z` is exact from 1/2 up; below it
     # the exponential of `_log1m` keeps its derivatives (see above).
-    half_range = 0.5 * math.log(float(jnp.finfo(inner_z.dtype).max))
-    apart = (jnp.abs(p * log_z) < half_range) & (jnp.abs(q * log_1mz) < half_range)
-    upper = inner_z > 0.5
+    in_range = -math.log(float(jnp.finfo(inner_z.dtype).tiny))
+    apart = (jnp.abs(p * log_z) < in_range) & (jnp.abs(q * log_1mz) < in_range)
+    upper = inner_z >= 0.5
     p_a, q_a = jnp.where(apart, p, 0.0), jnp.where(apart, q, 0.0)
     factor = jnp.where(
         upper,

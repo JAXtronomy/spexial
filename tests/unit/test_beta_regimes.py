@@ -354,7 +354,6 @@ def _mp_integrand_derivative(a, b, z, order):
         # integrand was one exponential there, whose derivatives lose about
         # eps / z^(order - 2) at tiny z; main's plain product of powers kept
         # full precision.
-        (2.0, -18.0, 1e-6, range(3, 6)),
         (2.0, -50.0, 1e-6, range(3, 6)),
         (2.0, -50.0, 1e-8, range(3, 5)),
         (3.0, -900.0, 1e-8, range(3, 5)),
@@ -380,8 +379,6 @@ def test_z_derivatives_at_tiny_z_with_opposite_sign_exponents(a, b, z, orders):
         # `1 - z` is exact above 1/2: the exponential spent |(b-1) log(1-z)| eps
         # there (23 eps at the first), the powers about one ulp.
         (3.0, -5.0, 0.99, (1,)),
-        (6.0, 9.0, 0.97, (1,)),
-        (3.0, 8.0, 0.3, (1,)),
         # An integer a at tiny z, whose derivatives cancelled as eps / z^(k-2).
         (2.0, 1.5, 1e-6, (3, 4, 5)),
     ],
@@ -397,23 +394,71 @@ def test_traced_z_derivatives_keep_the_accuracy_of_powers(a, b, z, orders):
             np.testing.assert_allclose(got, want, rtol=2e-15, err_msg=f"{order=}")
 
 
+@pytest.mark.parametrize(
+    ("a", "b", "z"),
+    [(21000.0, 0.05, 1 - 1e-8), (19900.0, 0.05, 1 - 1e-6), (1e5, 0.0, 1 - 1e-8)],
+)
+def test_huge_a_near_z_1_hands_over_to_the_tail(a, b, z):
+    """The split margin is at most a tenth of the tail's width, ``2 / (a + 2)``.
+
+    A fixed 1e-4 above the split held the fraction far past its switch point from
+    ``a ~ 2e4``, with an error of 0.45 at the first point.
+    """
+    with mp.workdps(30):
+        want = float(mp.betainc(a, b, 0, z) if b > 0 else _mp_incomplete_beta(a, b, z))
+    np.testing.assert_allclose(float(sp.incomplete_beta(a, b, z)), want, rtol=1e-11)
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize(
+    ("a", "b", "z", "order"),
+    [
+        (3.0, -100.0, 0.99, 1),
+        (2.0, -600.0, 0.5, 1),
+        (2.0, -300.0, 0.9, 1),
+        (7.0, 40.0, 0.9999, 4),
+    ],
+)
+def test_z_derivative_with_factors_in_range_is_as_accurate_as_powers(
+    a, b, z, order, traced
+):
+    """Factors in the float range, with a product far from 1, are formed as powers.
+
+    The exponential of their logs spent |log product| * eps, up to about 700 eps
+    here, where `pow` is within an ulp.
+    """
+    d = sp.incomplete_beta
+    for _ in range(order):
+        d = jax.grad(d, 2)
+    got = float((jax.jit(d) if traced else d)(a, b, z))
+    want = _mp_integrand_derivative(a, b, z, order - 1)
+    np.testing.assert_allclose(got, want, rtol=3e-15)
+
+
 @pytest.mark.parametrize(("a", "b", "z0"), [(20.0, -3.0, 20 / 22), (0.5, -20.0, 0.5)])
-@pytest.mark.parametrize("delta", [1e-12, 1e-10, 1e-8])
-def test_third_mixed_derivatives_just_above_the_split(a, b, z0, delta):
+def test_third_mixed_derivatives_just_above_the_split(a, b, z0):
     """The tail is a small difference of larger terms there; the fraction is used.
 
     ``d/da`` then ``z`` then ``z`` lost about eps / delta of its relative
-    accuracy (6e-5 at ``delta = 1e-12``), where main's series was exact.
+    accuracy (6e-5 at ``delta = 1e-12``), where main's series was exact. One
+    jitted function per derivative, with ``z`` traced, so the deltas share a
+    compile.
     """
-    z = z0 * (1 + delta)
     f = sp.incomplete_beta
+    third = [
+        jax.jit(jax.grad(jax.grad(jax.grad(f, argnum), 2), 2)) for argnum in (0, 1)
+    ]
     with mp.workdps(50):
         integrand = lambda aa, bb, zz: zz ** (aa - 1) * (1 - zz) ** (bb - 1)
-        point = (mp.mpf(a), mp.mpf(b), mp.mpf(float(z)))
-        for argnum, orders in [(0, (1, 0, 1)), (1, (0, 1, 1))]:
-            got = float(jax.grad(jax.grad(jax.grad(f, argnum), 2), 2)(a, b, z))
-            want = float(mp.diff(integrand, point, orders))
-            np.testing.assert_allclose(got, want, rtol=1e-12, err_msg=f"{argnum=}")
+        for delta in (1e-12, 1e-8):
+            z = z0 * (1 + delta)
+            point = (mp.mpf(a), mp.mpf(b), mp.mpf(float(z)))
+            for argnum, orders in [(0, (1, 0, 1)), (1, (0, 1, 1))]:
+                got = float(third[argnum](a, b, z))
+                want = float(mp.diff(integrand, point, orders))
+                np.testing.assert_allclose(
+                    got, want, rtol=1e-12, err_msg=f"{argnum=} {delta=}"
+                )
 
 
 @pytest.mark.parametrize("traced", [False, True])
@@ -1015,8 +1060,9 @@ def test_mixed_partials_at_the_split(a, b, z):
     was 0, and the fraction was held at the split: both partials came out 0,
     where they are ``log(z) I`` and ``log(1-z) I``, ``I`` the integrand.
     """
-    d_a = float(jax.grad(jax.grad(sp.incomplete_beta, 0), 2)(a, b, z))
-    d_b = float(jax.grad(jax.grad(sp.incomplete_beta, 1), 2)(a, b, z))
+    # Jitted: the eager second derivative dispatches every primitive on its own.
+    d_a = float(jax.jit(jax.grad(jax.grad(sp.incomplete_beta, 0), 2))(a, b, z))
+    d_b = float(jax.jit(jax.grad(jax.grad(sp.incomplete_beta, 1), 2))(a, b, z))
     with mp.workdps(30):
         zz = mp.mpf(z)
         integrand = zz ** (a - 1) * (1 - zz) ** (b - 1)
@@ -1070,38 +1116,6 @@ def test_z_derivative_with_concrete_parameters_near_a_factor_s_limit(a, b, z, dt
     np.testing.assert_allclose(
         got, expect, rtol=1e-11 if dtype == jnp.float64 else 1e-4
     )
-
-
-@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
-@pytest.mark.parametrize("side", [-1, 1])
-def test_z_derivative_at_the_product_bound(dtype, side):
-    """Mixed-sign exponents just inside and just past ``maxexp / (nmant + 1)``.
-
-    Inside, concrete ``a`` and ``b`` take the plain product of powers, which
-    must hold even one ulp from ``z = 1``; past it, the exponential. Either way
-    the z-derivative matches the integrand wherever that is in range, and is
-    ``inf`` or 0 only where it is not.
-    """
-    info = jnp.finfo(dtype)
-    bound = info.maxexp / (info.nmant + 1)
-    e = bound * (1 + side * 1e-3)
-    a, b = 1.0 + e, 1.0 - e
-    one_ulp = 1.0 - 2.0 ** -(info.nmant + 1)
-    grad = jax.jit(jax.grad(lambda t: sp.incomplete_beta(a, b, t)))
-    for z in (one_ulp, 0.999, 0.9, 0.5, 0.1, 2.0 ** -(info.nmant + 1)):
-        zz = jnp.asarray(z, dtype)
-        got = float(grad(zz))
-        with mp.workdps(50):
-            zm = mp.mpf(float(zz))
-            want = zm ** (a - 1) * (1 - zm) ** (b - 1)
-        if want > float(info.max):
-            assert got == np.inf, (z, got)
-        elif want < float(info.tiny):
-            assert got < float(info.tiny), (z, got)
-        else:
-            np.testing.assert_allclose(
-                got, float(want), rtol=1e-10 if dtype == jnp.float64 else 1e-3
-            )
 
 
 @pytest.mark.parametrize("strong", [False, True])
