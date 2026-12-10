@@ -502,6 +502,28 @@ _ROWS: Final = (
         ),
     ),
     Coverage(
+        name="sech",
+        jax_name=None,
+        jax_since=None,
+        jax_support=Support.NONE,
+        scipy_array_api=Support.NONE,
+        status=Status.UNIQUE,
+        custom_jvp=True,
+        derivative="-sech(x) tanh(x)",
+        cost=Cost(
+            speed=1.8,
+            memory=80_000 / 250_016,
+            against="differentiating the stable value form",
+        ),
+        notes=(
+            "Neither numpy, JAX nor scipy has `sech`; `1 / cosh(x)` has a `nan` "
+            "gradient from |x| = 710.5. The row exists for correctness, not cost: "
+            "the gradient takes up to 1.8x as long as the value form's at 10,000 "
+            "points, and is within noise of it at 1,000, which is what "
+            "`benchmarks/test_derivatives.py` uses."
+        ),
+    ),
+    Coverage(
         name="spence",
         jax_name="spence",
         jax_since="*",

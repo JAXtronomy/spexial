@@ -63,7 +63,9 @@ def as_float(x: AnyArrayLike, /, *, keep_weak: bool = False) -> AnyArray:
     x_arr = jnp.asarray(x)
     if not jnp.issubdtype(x_arr.dtype, jnp.floating):
         x_arr = x_arr * 1.0
-    target = jnp.promote_types(x_arr.dtype, jnp.float32)
+    # Not `promote_types(dtype, float32)`: that raises under strict dtype
+    # promotion and for float8, which has no promotion path to float32.
+    target = x_arr.dtype if jnp.finfo(x_arr.dtype).bits >= 32 else jnp.float32
     if keep_weak and x_arr.dtype == target:
         return x_arr
     return x_arr.astype(target)
