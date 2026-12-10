@@ -56,9 +56,7 @@ _NTERMS = 64
 
 Not worth trimming: over a in [0.2, 8], b in [-2.5, 6] and z up to 1 - 1e-8,
 fewer terms cost accuracy at moderate `a`, to save a fraction of a loop that
-`_UNROLL` already shortened. Above a ~ 16 the error stops improving with term
-count at all -- it is cancellation between large alternating terms, not
-truncation -- so more terms would not help there either.
+`_UNROLL` already shortened.
 """
 
 _UNROLL = 16
@@ -1015,17 +1013,8 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
     continued fraction without reflection (`_negative_b`: :math:`a \le 8`,
     :math:`b < -5`).
 
-    The tests check those three methods against mpmath in float64: to rtol
-    :math:`10^{-12}` for :math:`b \in (10, 100]` and for :math:`a \in [12, 50]`
-    with :math:`b \ge 0.1`, :math:`5 \times 10^{-13}` for
-    :math:`a \in [12, 100]` with :math:`b \in [-50, 0.1)`,
-    :math:`2 \times 10^{-12}` for :math:`a \in [0.01, 8]` with
-    :math:`b \in [-1100, -5.5]` (below :math:`a = 0.01` the accuracy at very
-    negative :math:`b` falls as :math:`a \to 0`), and :math:`10^{-11}` for
-    :math:`b` up to :math:`10^4`, beyond which rounding grows like
-    :math:`b\,\epsilon`. In the series regime they assert :math:`10^{-11}`,
-    about how closely the two series meet at :math:`z = 1/2`. The full table is
-    in the accuracy-and-domains reference page.
+    The tested tolerance of each regime is in the accuracy-and-domains
+    reference page.
 
     The :math:`z`-derivative is supplied by a `jax.custom_jvp` and is exact and
     O(1) -- by Leibniz it is just the integrand at the endpoint,
