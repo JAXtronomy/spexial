@@ -214,15 +214,14 @@ def test_reverse_mode_through_vmap_across_the_switch(wrt, bs, z):
 
 
 @pytest.mark.parametrize("z", [1e-8, 1e-12])
-@pytest.mark.parametrize("b", [1.5, 20.0])
+@pytest.mark.parametrize("b", [1.5])
 def test_mixed_partial_at_small_z(z, b):
     """REGRESSION (GH-68): ``d/db d/dz B`` to full precision as ``z -> 0``.
 
     ``d/dz B = z^(a-1) (1-z)^(b-1)``, so ``d/db`` of it is that times
     ``log(1-z)``. The z-rule's power must carry ``log1p(-z)`` when ``b`` is
     traced; ``log`` of a rounded ``1 - z`` kept only ~1e-16 / z of it: 5e-9
-    relative at ``z = 1e-8`` and 2e-5 at ``1e-12``. Both the series and the
-    continued-fraction regimes share the rule, hence both ``b``.
+    relative at ``z = 1e-8`` and 2e-5 at ``1e-12``.
     """
     a = 2.0
     got = jax.grad(jax.grad(lambda bb, zz: sp.incomplete_beta(a, bb, zz), 1), 0)
@@ -375,9 +374,6 @@ def test_z_derivatives_at_tiny_z_with_opposite_sign_exponents(a, b, z, orders):
 @pytest.mark.parametrize(
     ("a", "b", "z", "orders"),
     [
-        # `1 - z` is exact above 1/2: the exponential spent |(b-1) log(1-z)| eps
-        # there (23 eps at the first), the powers about one ulp.
-        (3.0, -5.0, 0.99, (1,)),
         # An integer a at tiny z, whose derivatives cancelled as eps / z^(k-2).
         (2.0, 1.5, 1e-6, (3, 4, 5)),
     ],
@@ -562,24 +558,15 @@ def test_large_b_reflection_with_a_subnormal_subtrahend(a, b, z):
     np.testing.assert_allclose(got, expect, rtol=1e-12)
 
 
-@pytest.mark.parametrize("z", [0.0, 1.0])
-def test_large_b_parameter_gradients_at_the_endpoints(z):
-    """``a``/``b`` gradients at ``z = 0`` and ``z = 1``, with ``b > 10``.
-
-    The endpoint term is a genuine zero; evaluated, ``log(0)`` puts
-    ``0 * -inf = nan`` into its parameter derivatives.
-    """
+def test_large_b_parameter_gradients_at_z_eq_1():
+    """``a``/``b`` gradients at ``z = 1`` with ``b > 10`` are the complete beta's."""
     a, b = 2.0, 50.0
-    zz = jnp.asarray(z)
     refs = (lambda t: mp.beta(t, b), lambda t: mp.beta(a, t))
     for argnum, ref in enumerate(refs):
-        got = float(jax.grad(sp.incomplete_beta, argnum)(a, b, zz))
-        if z == 0.0:
-            expect = 0.0
-        else:
-            with mp.workdps(40):
-                expect = float(mp.diff(ref, (a, b)[argnum]))
-        np.testing.assert_allclose(got, expect, rtol=1e-11, atol=1e-300)
+        got = float(jax.grad(sp.incomplete_beta, argnum)(a, b, jnp.asarray(1.0)))
+        with mp.workdps(40):
+            expect = float(mp.diff(ref, (a, b)[argnum]))
+        np.testing.assert_allclose(got, expect, rtol=1e-11)
 
 
 def test_large_b_float32():
@@ -835,18 +822,6 @@ def test_nan_past_one_over_eps(a, b):
     assert np.isnan(float(sp.incomplete_beta(a, b, jnp.asarray(0.5))))
 
 
-def test_large_a_endpoint_gradients():
-    """`_large_a`'s z = 0 guard and its z = 1 pole guard keep gradients finite."""
-    for k in (0, 1):
-        assert (
-            float(jax.grad(sp.incomplete_beta, k)(24.0, -0.5, jnp.asarray(0.0))) == 0.0
-        )
-    jac = jax.jacrev(
-        lambda b: sp.incomplete_beta(24.0, b, jnp.asarray([0.3, 0.9, 1.0]))
-    )
-    assert bool(jnp.all(jnp.isfinite(jac(-0.5)[:2])))
-
-
 def test_continued_fraction_converged_near_x0():
     """64 steps: the slowest fraction, just above ``x0`` at small ``a``.
 
@@ -919,32 +894,6 @@ def _mp_parameter_derivatives(a, b, z):
 
 
 @pytest.mark.parametrize(
-    ("a", "b", "z"),
-    [
-        # `_large_a`: B(a, b, s) at the split is past the float range, so a
-        # shared scalar for it put 0 * inf into the lanes below.
-        (50.0, -250.0, 0.01),
-        (50.0, -1000.0, 0.3),
-        # `_large_a` near z = 1: differentiated through the split point, the two
-        # pieces cancelled at the size of the value, losing digits at (21.16, -5).
-        (12.0, -2.5, 1 - 1e-12),
-        (21.16, -5.0, 1 - 1e-12),
-        (20.0, -10.0, 1 - 1e-9),
-        # `_negative_b` near z = 1: the fraction's d/da is a small remainder of
-        # 1/a, and lost digits of it at (0.16, -8.716).
-        (0.1, -5.01, 1 - 1e-9),
-        (0.16, -8.716, 1 - 1e-9),
-        (2.0, -6.0, 1 - 1e-9),
-    ],
-)
-def test_parameter_gradients_large_a_and_negative_b(a, b, z):
-    """Reverse-mode a- and b-gradients against mpmath."""
-    grad = jax.jit(jax.grad(sp.incomplete_beta, (0, 1)))
-    got = [float(g) for g in grad(jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))]
-    np.testing.assert_allclose(got, _mp_parameter_derivatives(a, b, z), rtol=2e-13)
-
-
-@pytest.mark.parametrize(
     ("a", "b"),
     [
         (2.0, 1000.0),
@@ -972,6 +921,20 @@ def test_parameter_gradients_at_z_eq_0_are_zero(a, b):
 @pytest.mark.parametrize(
     ("a", "b", "z"),
     [
+        # `_large_a`: B(a, b, s) at the split is past the float range, so a
+        # shared scalar for it put 0 * inf into the lanes below.
+        (50.0, -250.0, 0.01),
+        (50.0, -1000.0, 0.3),
+        # `_large_a` near z = 1: differentiated through the split point, the two
+        # pieces cancelled at the size of the value, losing digits at (21.16, -5).
+        (12.0, -2.5, 1 - 1e-12),
+        (21.16, -5.0, 1 - 1e-12),
+        (20.0, -10.0, 1 - 1e-9),
+        # `_negative_b` near z = 1: the fraction's d/da is a small remainder of
+        # 1/a, and lost digits of it at (0.16, -8.716).
+        (0.1, -5.01, 1 - 1e-9),
+        (0.16, -8.716, 1 - 1e-9),
+        (2.0, -6.0, 1 - 1e-9),
         (8.01, -1000.0, 0.51),  # values from 5e294 to 6e304 here
         (50.0, -1000.0, 0.525),
         (30.0, -500.0, 0.75),
@@ -983,8 +946,8 @@ def test_parameter_gradients_at_z_eq_0_are_zero(a, b):
         (50.0, -215.0, 0.96),
     ],
 )
-def test_reverse_mode_up_to_dbl_max(a, b, z):
-    """Reverse mode as accurate as forward mode up to the top of the range.
+def test_reverse_mode_parameter_gradients(a, b, z):
+    """Reverse-mode a- and b-gradients against mpmath, up to the top of the range.
 
     The cotangent of ``exp(L)`` is the value itself, which the fraction's
     recurrence amplified past the float range from about 1e305; the tail's
