@@ -238,6 +238,16 @@ def test_integer_arguments_are_promoted(b):
     np.testing.assert_allclose(float(got), scipy_beta(2.0, b), rtol=1e-12)
 
 
+def test_traced_integer_parameters_follow_z_dtype():
+    """Python ints traced under jit (weak integers) take a float32 ``z``'s dtype."""
+    z = jnp.asarray(0.4, dtype=jnp.float32)
+    got = jax.jit(sp.incomplete_beta)(2, 3, z)
+    assert got.dtype == jnp.float32
+    np.testing.assert_allclose(
+        float(got), float(sp.incomplete_beta(2.0, 3.0, 0.4)), rtol=1e-6
+    )
+
+
 # ============================================================================
 # The a == 1 closed form
 

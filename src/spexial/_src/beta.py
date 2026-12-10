@@ -1135,13 +1135,11 @@ def _promote(
         z = z.astype(dtype)
 
     def match(p: ScalarLike, /) -> ScalarLike:
-        if isinstance(p, int | float) and not isinstance(p, bool):
+        if isinstance(p, int | float):
             return float(p)  # a weak float
         p = jnp.asarray(p)
-        if p.weak_type:
-            if jnp.issubdtype(p.dtype, jnp.inexact):
-                return p
-            return p * 1.0  # a weak integer becomes a weak float
+        if p.weak_type and jnp.issubdtype(p.dtype, jnp.inexact):
+            return p
         return p.astype(dtype)
 
     return match(a), match(b), z
