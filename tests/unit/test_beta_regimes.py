@@ -343,8 +343,77 @@ def test_higher_z_derivatives_at_z_eq_1_with_traced_b(a, b):
 
 def _mp_integrand_derivative(a, b, z, order):
     """``d^order/dz^order`` of ``z^(a-1) (1-z)^(b-1)``, by mpmath."""
-    with mp.workdps(30):
+    with mp.workdps(60):  # 1 - 7e-31 needs more than 30 digits
         return float(mp.diff(lambda t: t ** (a - 1) * (1 - t) ** (b - 1), z, order))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "z", "orders"),
+    [
+        # Opposite-sign exponents, one small and one past 19 in magnitude. The
+        # integrand was one exponential there, whose derivatives lose about
+        # eps / z^(order - 2) at tiny z; main's plain product of powers kept
+        # full precision.
+        (2.0, -18.0, 1e-6, range(3, 6)),
+        (2.0, -50.0, 1e-6, range(3, 6)),
+        (2.0, -50.0, 1e-8, range(3, 5)),
+        (3.0, -900.0, 1e-8, range(3, 5)),
+        # Past the cap, where `1 - z` rounds to 1 and the product of powers
+        # would answer 7e-31 instead of 7.1e273, the exponential stays.
+        (2.0, -1e33, 7e-31, range(1, 2)),
+    ],
+)
+def test_z_derivatives_at_tiny_z_with_opposite_sign_exponents(a, b, z, orders):
+    """The z-derivatives keep the accuracy of the plain product of powers."""
+    d = lambda zz: sp.incomplete_beta(a, b, zz)
+    for order in range(1, max(orders) + 1):
+        d = jax.grad(d)
+        if order in orders:
+            got = float(jax.jit(d)(z))
+            want = _mp_integrand_derivative(a, b, z, order - 1)
+            np.testing.assert_allclose(got, want, rtol=1e-11, err_msg=f"{order=}")
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "z", "orders"),
+    [
+        # `1 - z` is exact above 1/2: the exponential spent |(b-1) log(1-z)| eps
+        # there (23 eps at the first), the powers about one ulp.
+        (3.0, -5.0, 0.99, (1,)),
+        (6.0, 9.0, 0.97, (1,)),
+        (3.0, 8.0, 0.3, (1,)),
+        # An integer a at tiny z, whose derivatives cancelled as eps / z^(k-2).
+        (2.0, 1.5, 1e-6, (3, 4, 5)),
+    ],
+)
+def test_traced_z_derivatives_keep_the_accuracy_of_powers(a, b, z, orders):
+    """With traced ``a`` and ``b``, the z-derivatives are as accurate as ``pow``."""
+    d = sp.incomplete_beta
+    for order in range(1, max(orders) + 1):
+        d = jax.grad(d, 2)
+        if order in orders:
+            got = float(jax.jit(d)(a, b, z))
+            want = _mp_integrand_derivative(a, b, z, order - 1)
+            np.testing.assert_allclose(got, want, rtol=2e-15, err_msg=f"{order=}")
+
+
+@pytest.mark.parametrize(("a", "b", "z0"), [(20.0, -3.0, 20 / 22), (0.5, -20.0, 0.5)])
+@pytest.mark.parametrize("delta", [1e-12, 1e-10, 1e-8])
+def test_third_mixed_derivatives_just_above_the_split(a, b, z0, delta):
+    """The tail is a small difference of larger terms there; the fraction is used.
+
+    ``d/da`` then ``z`` then ``z`` lost about eps / delta of its relative
+    accuracy (6e-5 at ``delta = 1e-12``), where main's series was exact.
+    """
+    z = z0 * (1 + delta)
+    f = sp.incomplete_beta
+    with mp.workdps(50):
+        integrand = lambda aa, bb, zz: zz ** (aa - 1) * (1 - zz) ** (bb - 1)
+        point = (mp.mpf(a), mp.mpf(b), mp.mpf(float(z)))
+        for argnum, orders in [(0, (1, 0, 1)), (1, (0, 1, 1))]:
+            got = float(jax.grad(jax.grad(jax.grad(f, argnum), 2), 2)(a, b, z))
+            want = float(mp.diff(integrand, point, orders))
+            np.testing.assert_allclose(got, want, rtol=1e-12, err_msg=f"{argnum=}")
 
 
 @pytest.mark.parametrize("traced", [False, True])

@@ -713,6 +713,17 @@ def _exp_of_log_term_jvp(
     return _value_of(log_scale, mant), root * log_dot
 
 
+_SPLIT_MARGIN = 1e-4
+r"""Relative distance above the split where `_split_at` hands over to the tail.
+
+Closer to the split the tail is a small difference of larger terms, and its
+third mixed derivatives (``a``, then ``z``, then ``z``) lose about
+:math:`\epsilon/\delta` of relative accuracy, :math:`\delta` the distance
+(6e-5 at :math:`\delta = 10^{-12}`, 1e-13 from :math:`10^{-4}`). The fraction
+itself, held at ``z``, is accurate there: it converges a little past the split.
+"""
+
+
 def _split_at(
     a: ScalarLike,
     b: ScalarLike,
@@ -746,7 +757,7 @@ def _split_at(
     so that no ``0 * -inf`` reaches the parameter derivatives.
     """
     pole = (z == 1.0) & (b <= 0)
-    above = z > split
+    above = z > split * (1.0 + _SPLIT_MARGIN)
     w = jnp.where(above, 1.0 - z, w0)
     tail = _expand_from(a, b, w, w0, wide_b=True)
     # A point whose tail is not positive goes to the fraction, at z itself:
@@ -1252,14 +1263,18 @@ def _incomplete_beta_jvp(
 def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     """``z^(a-1) (1-z)^(b-1)``, the z-derivative of ``B(a, b, z)``.
 
-    For a traced ``a`` or ``b``, or exponents for which one factor could leave
-    the float range while the product does not, inside the interval as one
-    exponential,
-    ``exp((a-1) log z + (b-1) log(1-z))``:
+    Concrete exponents keep the plain product of powers where it is safe. For a
+    traced ``a`` or ``b``, and where it is not, the two factors are formed apart
+    while each is in the float range (``z^(a-1)`` by `_pow`, ``(1-z)^(b-1)`` by
+    `_pow` above ``z = 1/2`` where ``1 - z`` is exact, by the exponential of
+    `_log1m` below it), and as one exponential,
+    ``exp((a-1) log z + (b-1) log(1-z))``, where one factor is out of it:
     formed apart, one factor underflowed and the other overflowed at large ``a``
     and very negative ``b``, and their product was ``0 * inf = nan`` where the
-    derivative is 4.0, at (1100, -1100, 1/2). ``log(1-z)`` is `_log1m`, so the
-    ``b``-derivative keeps full precision as ``z -> 0`` (GH-68). At ``z = 0`` and
+    derivative is 4.0, at (1100, -1100, 1/2). The exponential alone spends
+    ``|log product| * eps`` on its round trip, and its z-derivatives lose
+    ``eps / z^(k-2)`` at tiny ``z`` for an integer ``a``. ``log(1-z)`` is
+    `_log1m`, so the ``b``-derivative keeps full precision as ``z -> 0`` (GH-68). At ``z = 0`` and
     ``z = 1`` `_pow` takes over, whose derivatives are exact at a zero base
     (GH-73). Each side is handed exponents of 0 where it is not selected, so
     neither puts an ``inf`` under the other's mask. Half precision arrives
@@ -1287,9 +1302,23 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
             return _pow(z, a - 1.0) * _pow(1.0 - z, b - 1.0)  # type: ignore[no-any-return]
     end = (z == 0) | (z == 1)
     inner_z = jnp.where(end, 0.5, z)
-    inner = jnp.exp(
-        jnp.where(end, 0.0, a - 1.0) * jnp.log(inner_z)
-        + jnp.where(end, 0.0, b - 1.0) * _log1m(inner_z)
+    p, q = jnp.where(end, 0.0, a - 1.0), jnp.where(end, 0.0, b - 1.0)
+    log_z, log_1mz = jnp.log(inner_z), _log1m(inner_z)
+    # Where both factors are in range, form them apart: the exponential spends
+    # |log product| * eps on its round trip (23 eps at (3, -5, 0.99) with traced
+    # b), the powers about one ulp each. `1 - z` is exact above 1/2; below it
+    # the exponential of `_log1m` keeps its derivatives (see above).
+    half_range = 0.5 * math.log(float(jnp.finfo(inner_z.dtype).max))
+    apart = (jnp.abs(p * log_z) < half_range) & (jnp.abs(q * log_1mz) < half_range)
+    upper = inner_z > 0.5
+    p_a, q_a = jnp.where(apart, p, 0.0), jnp.where(apart, q, 0.0)
+    factor = jnp.where(
+        upper,
+        _pow(jnp.where(upper, 1.0 - inner_z, 1.0), jnp.where(upper, q_a, 0.0)),
+        jnp.exp(jnp.where(upper, 0.0, q_a) * log_1mz),
+    )
+    inner = jnp.where(
+        apart, _pow(inner_z, p_a) * factor, jnp.exp(p * log_z + q * log_1mz)
     )
     end_z = jnp.where(end, z, 0.5)
     at_end = _pow(end_z, jnp.where(end, a - 1.0, 0.0)) * _pow(
