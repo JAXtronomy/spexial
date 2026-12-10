@@ -812,12 +812,15 @@ def _branch(a: ScalarLike, b: ScalarLike, /) -> int:
     return int(_branch_index(float(a), float(b), np.where))
 
 
-def _incomplete_beta_impl(
+@ft.partial(jax.custom_jvp, nondiff_argnums=(3,))
+def _incomplete_beta_core(
     a: ScalarLike, b: ScalarLike, z: AnyArrayLike, branch: int, /
 ) -> AnyArray:
-    r"""$B(a, b, z)$ for $a > 0$, any real $b$, and $z \in [0, 1]$.
+    r"""$B(a, b, z)$ for a static branch, with its derivative rule.
 
-    The arguments are already promoted (`_promote`).
+    For $a > 0$, any real $b$, and $z \in [0, 1]$; the arguments are already
+    promoted (`_promote`). The JVP below differentiates ``.fun``, the plain
+    implementation.
     """
     z = jnp.asarray(z)
     if branch == _A_EQ_1:
@@ -1182,14 +1185,6 @@ def _pow_jvp(
     return out, dx * x_dot + dy * y_dot
 
 
-@ft.partial(jax.custom_jvp, nondiff_argnums=(3,))
-def _incomplete_beta_core(
-    a: ScalarLike, b: ScalarLike, z: AnyArrayLike, branch: int, /
-) -> AnyArray:
-    """`incomplete_beta` for a given static branch, with its derivative rule."""
-    return _incomplete_beta_impl(a, b, z, branch)
-
-
 @ft.partial(_incomplete_beta_core.defjvp, symbolic_zeros=True)
 def _incomplete_beta_jvp(
     branch: int,
@@ -1230,7 +1225,7 @@ def _incomplete_beta_jvp(
         tangent_out = jnp.zeros_like(primal_out)
     else:
         primal_out, tangent_out = jax.jvp(
-            jax.checkpoint(lambda aa, bb: _incomplete_beta_impl(aa, bb, z, branch)),
+            jax.checkpoint(lambda aa, bb: _incomplete_beta_core.fun(aa, bb, z, branch)),
             (a, b),
             (
                 jnp.zeros_like(a) if a_zero else a_dot,
