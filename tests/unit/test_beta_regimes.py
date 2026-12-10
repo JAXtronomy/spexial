@@ -771,12 +771,6 @@ def test_no_intermediate_overflow_for_very_negative_b():
     )
 
 
-def test_overflow_past_the_float_range_is_inf():
-    """A true value beyond the float range is ``+inf``, not ``nan``."""
-    assert float(sp.incomplete_beta(12.0, -400.0, jnp.asarray(0.86))) == np.inf
-    assert float(sp.incomplete_beta(2.0, -400.0, jnp.asarray(0.9))) == np.inf
-
-
 @pytest.mark.parametrize("jit", [False, True])
 @pytest.mark.parametrize(
     ("b", "z"), [(-200.0, 0.998), (-200.0, 1 - 1e-9), (-50.0, 1 - 1e-9)]

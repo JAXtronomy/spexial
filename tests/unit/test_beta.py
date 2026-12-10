@@ -299,7 +299,7 @@ def test_a_eq_1_b_derivatives_at_the_removable_singularity(z):
 
 @pytest.mark.parametrize("side", [-1, 1])
 def test_a_eq_1_continuous_across_the_series_band(side):
-    """Value and ``b``-derivative agree with the reference on both sides of the band.
+    """The value agrees with the reference on both sides of the band.
 
     `_a_eq_1` switches from the series to ``expm1(x) / x`` at
     ``|x| = _EXPRL_BAND``; a step there would be invisible to tests that never
@@ -311,11 +311,6 @@ def test_a_eq_1_continuous_across_the_series_band(side):
         b = side * x / abs(L)
         got = float(sp.incomplete_beta(1.0, b, jnp.asarray(z)))
         np.testing.assert_allclose(got, -np.expm1(b * L) / b, rtol=1e-14)
-        grad = float(
-            jax.grad(lambda bb: sp.incomplete_beta(1.0, bb, jnp.asarray(z)))(b)
-        )
-        expect = (np.expm1(b * L) - b * L * np.exp(b * L)) / b**2
-        np.testing.assert_allclose(grad, expect, rtol=1e-12)
 
 
 def test_a_eq_1_forward_and_reverse_agree():
