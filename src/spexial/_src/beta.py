@@ -24,11 +24,6 @@ with --
 and :math:`b \le 0` is not exotic, it is an ordinary slope in the double
 power-law density profiles this was written for.
 
->>> import jax.numpy as jnp
->>> import jax.scipy.special as jsp
->>> bool(jnp.isnan(jsp.beta(2.0, 0.0) * jsp.betainc(2.0, 0.0, 0.5)))
-True
-
 `jax.scipy.special.hyp2f1` *can* express it for any ``b`` (DLMF 8.17.7), but it
 is a `jax.lax.while_loop` whose trip count depends on its data: under
 `jax.vmap` every lane pays the worst lane's iteration count, and its derivative
@@ -581,11 +576,7 @@ def _large_a(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # at the size of the value, leaving a visible relative error in d/da near
     # z = 1 (at (21.16, -5, 1 - 1e-12)).
     split = jax.lax.stop_gradient(jnp.asarray(a / (a + 2.0)))
-    # 1 - split, not 2/(a+2): the identity needs w0 = 1 - s exactly, and the
-    # two roundings missed by an ulp, which |b| (a+2)/2 then amplified, at
-    # large a and very negative b.
-    w0 = 1.0 - split
-    return _split_at(a, b, z, split, w0)
+    return _split_at(a, b, z, split)
 
 
 _NEG_B_FROM = -5.0
@@ -628,12 +619,11 @@ def _negative_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     in `_large_b`, so a huge value that is still representable does not
     overflow on the way. :math:`z = 0` is a genuine zero; :math:`z = 1` the pole.
     """
-    half = jnp.asarray(0.5)
-    return _split_at(a, b, z, half, half, steps=_NEG_B_STEPS)
+    return _split_at(a, b, z, jnp.asarray(0.5), steps=_NEG_B_STEPS)
 
 
 def _fraction_parts(
-    a: AnyArrayLike, b: AnyArrayLike, x: AnyArray, /, steps: int = _CF_STEPS
+    a: AnyArrayLike, b: AnyArrayLike, x: AnyArray, /, steps: int
 ) -> tuple[AnyArray, AnyArray]:
     """``B(a, b, x)`` by the continued fraction as ``(log z^a (1-z)^b, h / a)``."""
     log_front = a * jnp.log(x) + b * _log1m(x)
@@ -733,7 +723,6 @@ def _split_at(
     b: ScalarLike,
     z: AnyArray,
     split: AnyArray,
-    w0: AnyArray,
     /,
     steps: int = _CF_STEPS,
 ) -> AnyArray:
@@ -760,6 +749,10 @@ def _split_at(
     At :math:`z = 0` the term is a genuine zero; ``log(0)`` is kept out of it,
     so that no ``0 * -inf`` reaches the parameter derivatives.
     """
+    # 1 - split, not 2/(a+2): the identity needs w0 = 1 - s exactly, and the
+    # two roundings missed by an ulp, which |b| (a+2)/2 then amplified, at
+    # large a and very negative b.
+    w0 = 1.0 - split
     pole = (z == 1.0) & (b <= 0)
     above = z > split + jnp.minimum(_SPLIT_MARGIN * split, 0.1 * w0)
     w = jnp.where(above, 1.0 - z, w0)

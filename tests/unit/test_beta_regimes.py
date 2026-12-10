@@ -21,7 +21,6 @@ from spexial._src.beta import _CF_FROM, _branch, _branch_index, _value_of
 # `a > 0` always. `b` is any real: the negative and zero values are the reason
 # this exists, and come up as ordinary slopes in double power-law profiles.
 AS = [0.25, 0.5, 1.0, 1.31, 2.0, 4.5]
-BS = [-2.5, -1.0, -0.1, 0.0, 0.3, 1.31, 4.0]
 # Straddles the z = 1/2 branch switch deliberately, and both endpoints.
 ZS = [1e-6, 1e-3, 0.1, 0.3, 0.5, 0.5 + 1e-7, 0.7, 0.9, 0.99, 1 - 1e-6]
 # XLA's CPU `log1p` is off by more than an ulp on (-0.42, -0.3), and a front
@@ -657,7 +656,7 @@ def test_static_and_traced_branch_choice_agree(a, b):
 
 
 # ============================================================================
-# Second audit
+# Dtypes and precision
 
 
 @pytest.mark.parametrize(
@@ -675,9 +674,9 @@ def test_mixed_precision_parameters(a, b, z, dtype):
     """``a``, ``b`` and ``z`` share one dtype, on every path (GH-66, completed).
 
     A `scan` carry seeded from one and updated with another changed type: an
-    integer ``a`` with float32 ``z``, float32 ``a`` with float64 ``b`` -- and,
-    new in this PR, the near-pole carry seeded from ``b`` but updated from
-    ``a``. Values are checked against the all-float64 call.
+    integer ``a`` with float32 ``z``, float32 ``a`` with float64 ``b`` -- and
+    the near-pole carry seeded from ``b`` but updated from ``a``. Values are
+    checked against the all-float64 call.
     """
     got = sp.incomplete_beta(a, b, jnp.asarray(z))
     assert got.dtype == dtype
