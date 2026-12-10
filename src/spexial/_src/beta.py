@@ -775,7 +775,7 @@ def _split_at(
     return jnp.where(pole, jnp.inf, total)  # type: ignore[no-any-return]
 
 
-_SERIES, _CONTINUED_FRACTION, _LARGE_A, _NEGATIVE_B, _EITHER = 0, 1, 2, 3, 4
+_SERIES, _CONTINUED_FRACTION, _LARGE_A, _NEGATIVE_B, _A_EQ_1, _EITHER = range(6)
 """Which evaluation `_incomplete_beta_core` runs; static, so it is compiled alone.
 
 `_EITHER` is for a traced ``a`` or ``b``, whose branch is only known at run time:
@@ -816,7 +816,10 @@ def _incomplete_beta_impl(
 
     The arguments are already promoted (`_promote`).
     """
-    return (_series, _large_b, _large_a, _negative_b)[branch](a, b, jnp.asarray(z))  # type: ignore[no-any-return]
+    z = jnp.asarray(z)
+    if branch == _A_EQ_1:
+        return _a_eq_1(b, z)
+    return (_series, _large_b, _large_a, _negative_b)[branch](a, b, z)  # type: ignore[no-any-return]
 
 
 def _half_up(
@@ -957,40 +960,6 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     return jnp.where(jnp.isinf(b), infinite_b, out)  # type: ignore[no-any-return]
 
 
-@jax.custom_jvp
-def _a_eq_1_core(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
-    """`_a_eq_1`, with the same exact O(1) `z`-derivative as the series path."""
-    return _a_eq_1(b, z)
-
-
-@ft.partial(_a_eq_1_core.defjvp, symbolic_zeros=True)
-def _a_eq_1_jvp(
-    primals: tuple[ScalarLike, AnyArray],
-    tangents: tuple[ScalarLike | SymbolicZero, AnyArray | SymbolicZero],
-    /,
-) -> tuple[AnyArray, AnyArray]:
-    b, z = primals
-    b_dot, z_dot = tangents
-
-    # Through the custom JVP, so that differentiated again the primal takes
-    # this rule too, not autodiff of the closed form's (1-z)^b (as in
-    # `_incomplete_beta_jvp`).
-    primal_out = _a_eq_1_core(b, z)
-    tangent_out = jnp.zeros_like(primal_out)
-
-    # The integrand at the endpoint, as for the series -- here (1-z)^(b-1).
-    if not isinstance(z_dot, SymbolicZero):
-        tangent_out = tangent_out + _integrand(1.0, b, z) * z_dot
-
-    # Elementary, so autodiff of the closed form is cheap and exact; the series
-    # near b = 0 keeps every order right at the removable singularity.
-    if not isinstance(b_dot, SymbolicZero):
-        _, b_tangent = jax.jvp(lambda bb: _a_eq_1(bb, z), (b,), (b_dot,))
-        tangent_out = tangent_out + b_tangent
-
-    return primal_out, tangent_out
-
-
 def _is_static_one(a: object, /) -> bool:
     """Whether ``a`` is a concrete scalar equal to 1, decidable at trace time."""
     return (
@@ -1126,7 +1095,9 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
         a, b, z = _promote(a, b, z)
         if not isinstance(a, float) and not a.weak_type:
             z = z.astype(z.dtype)  # a strong `a` makes the result strong, as elsewhere
-        return _half_up(_a_eq_1_core, b, z=z)
+        return _half_up(
+            lambda aa, bb, zz: _incomplete_beta_core(aa, bb, zz, _A_EQ_1), a, b, z=z
+        )
     # The branch is chosen from the arguments as given -- before the promotion
     # below, whose `jnp` ops would turn a literal into a staged value under an
     # enclosing `jit` and so lose the static choice.
@@ -1288,7 +1259,8 @@ def _incomplete_beta_jvp(
 
     # d/dz B(a, b, z) = z^(a-1) (1-z)^(b-1): the integrand at the endpoint.
     if not isinstance(z_dot, SymbolicZero):
-        tangent_out = tangent_out + _integrand(a, b, z) * z_dot
+        a_one = 1.0 if branch == _A_EQ_1 else a  # literal, so `_integrand` stays static
+        tangent_out = tangent_out + _integrand(a_one, b, z) * z_dot
 
     return primal_out, tangent_out
 
