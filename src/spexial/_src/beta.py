@@ -493,8 +493,8 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     ratio = jnp.where(endpoint, -jnp.inf, log_term - log_complete)
     reflected = -jnp.exp(log_complete) * _expm1(ratio)
     out = jnp.where(swap, reflected, term)
-    # Past b ~ 1/eps the switch point x0 is below eps, `1 - x0` rounds to 1, and
-    # the reflected fraction's first denominator is exactly zero. Long before
+    # Past b ~ (a + 1)/eps the switch point x0 is below eps, `1 - x0` rounds to 1,
+    # and the reflected fraction's first denominator is exactly zero. Long before
     # that the b*eps rounding has taken every digit (all of them by b ~ 1e15),
     # so say so with `nan` rather than return a confident `inf` or `0`.
     # Judged against z's eps, not float64's: a float64 x0 from Python-float a
@@ -801,7 +801,11 @@ def _branch(a: ScalarLike, b: ScalarLike, /) -> int:
     to a tracer: inside it, even a literal ``b`` is traced under `jit`, so a
     choice made there would always compile every branch.
     """
-    if isinstance(a, jax.core.Tracer) or isinstance(b, jax.core.Tracer):
+    if isinstance(a, jax.core.Tracer):
+        return _EITHER
+    if float(a) == 1.0:
+        return _A_EQ_1
+    if isinstance(b, jax.core.Tracer):
         return _EITHER
     # Plain Python floats through NumPy, the same table as `_branch_index`:
     # comparing a concrete jax array would be staged into an enclosing `jit`
@@ -960,16 +964,6 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     return jnp.where(jnp.isinf(b), infinite_b, out)  # type: ignore[no-any-return]
 
 
-def _is_static_one(a: object, /) -> bool:
-    """Whether ``a`` is a concrete scalar equal to 1, decidable at trace time."""
-    return (
-        not isinstance(a, jax.core.Tracer)
-        and np.ndim(a) == 0
-        and np.isrealobj(a)
-        and bool(np.equal(a, 1))
-    )
-
-
 def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     r"""Unregularized incomplete beta function :math:`B(a, b, z)`.
 
@@ -1081,28 +1075,18 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
     0.69314718
 
     """
-    # Decided at trace time, so it costs nothing when it does not apply. A
-    # traced `a` -- e.g. one being differentiated or `vmap`ped -- falls through
-    # to the branch dispatch below.
-    if _is_static_one(a):
-        if np.ndim(b) != 0:
-            # The branch dispatch cannot broadcast `b` either (it raises inside
-            # its `scan`); say so here too, rather than answer for some `a` only.
-            msg = f"incomplete_beta: `b` must be a scalar, got shape {np.shape(b)}"
-            raise TypeError(msg)
-        # Promoted as on the other paths, so a strong lower-precision `b` is
-        # cast up rather than running the closed form in its precision.
-        a, b, z = _promote(a, b, z)
-        if not isinstance(a, float) and not a.weak_type:
-            z = z.astype(z.dtype)  # a strong `a` makes the result strong, as elsewhere
-        return _half_up(
-            lambda aa, bb, zz: _incomplete_beta_core(aa, bb, zz, _A_EQ_1), a, b, z=z
+    if np.ndim(a) != 0 or np.ndim(b) != 0:
+        # The branch dispatch cannot broadcast `a` or `b` (it raises inside its
+        # `scan`), so say so here, for every `a`, rather than answer for some only.
+        msg = (
+            "incomplete_beta: `a` and `b` must be scalars, got shapes "
+            f"{np.shape(a)} and {np.shape(b)}"
         )
-    # The branch is chosen from the arguments as given -- before the promotion
-    # below, whose `jnp` ops would turn a literal into a staged value under an
-    # enclosing `jit` and so lose the static choice.
+        raise TypeError(msg)
     branch = _branch(a, b)
     a, b, z = _promote(a, b, z)
+    if branch == _A_EQ_1 and not isinstance(a, float) and not a.weak_type:
+        z = z.astype(z.dtype)  # a strong `a` makes the result strong, as elsewhere
     if branch == _EITHER:
         return _half_up(_dispatch, a, b, z=z)
     return _half_up(

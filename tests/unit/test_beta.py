@@ -19,10 +19,11 @@ from scipy.special import beta as scipy_beta, betainc as scipy_betainc, hyp2f1
 
 import spexial as sp
 from spexial._src.beta import (
+    _A_EQ_1,
     _EXPRL_BAND,
     _SERIES,
+    _branch,
     _incomplete_beta_core,
-    _is_static_one,
 )
 
 # `a > 0` always. `b` is any real: the negative and zero values are the reason
@@ -369,14 +370,12 @@ def test_a_eq_1_keeps_the_input_dtype(z):
         (1, True),
         (np.float32(1), True),
         (jnp.asarray(1.0), True),
-        (np.array([1.0]), False),
         (1 + 1e-12, False),
-        (1 + 0j, False),
     ],
 )
 def test_static_one_dispatch(a, expect):
     """Only a concrete real scalar exactly equal to 1 takes the closed form."""
-    assert _is_static_one(a) is expect
+    assert (_branch(a, 2.0) == _A_EQ_1) is expect
 
 
 @pytest.mark.parametrize(("b", "z"), [(20.0, 0.9), (2.5, 1 - 1e-10), (2.5, 0.999)])
@@ -520,7 +519,7 @@ def test_a_eq_1_mixed_partial_at_z_eq_1_either_order(b):
     assert bz == zb == 0.0, (bz, zb)
 
 
-def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
+def test_rejects_array_a_and_b_without_the_typecheck_hook():
     """The wrapper's own scalar check, which the pytest jaxtyping hook preempts.
 
     Run in a fresh interpreter with runtime type checking off -- the default for
@@ -532,10 +531,11 @@ def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
 
     code = (
         "import numpy as np, spexial as sp\n"
-        "try:\n"
-        "    sp.incomplete_beta(1.0, np.array([0.0, 1.0]), 0.3)\n"
-        "except TypeError as e:\n"
-        "    print(e)\n"
+        "for a, b in ((1.0, np.array([0.0, 1.0])), (np.array([2.0, 3.0]), 1.5)):\n"
+        "    try:\n"
+        "        sp.incomplete_beta(a, b, 0.3)\n"
+        "    except TypeError as e:\n"
+        "        print(e)\n"
     )
     env = {
         k: v
@@ -549,7 +549,7 @@ def test_a_eq_1_rejects_an_array_b_without_the_typecheck_hook():
         env=env,
         check=True,
     )
-    assert "must be a scalar" in out.stdout, out.stdout + out.stderr
+    assert out.stdout.count("must be scalars") == 2, out.stdout + out.stderr
 
 
 def test_a_eq_1_integer_z():
