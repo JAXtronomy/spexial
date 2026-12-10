@@ -1274,9 +1274,9 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     derivative is 4.0, at (1100, -1100, 1/2). The exponential alone spends
     ``|log product| * eps`` on its round trip, and its z-derivatives lose
     ``eps / z^(k-2)`` at tiny ``z`` for an integer ``a``. ``log(1-z)`` is
-    `_log1m`, so the ``b``-derivative keeps full precision as ``z -> 0`` (GH-68). At ``z = 0`` and
-    ``z = 1`` `_pow` takes over, whose derivatives are exact at a zero base
-    (GH-73). Each side is handed exponents of 0 where it is not selected, so
+    `_log1m`, so the ``b``-derivative keeps full precision as ``z -> 0``
+    (GH-68). At ``z = 0`` and ``z = 1`` `_pow` takes over, whose derivatives are
+    exact at a zero base (GH-73). Each side is handed exponents of 0 where it is not selected, so
     neither puts an ``inf`` under the other's mask. Half precision arrives
     already in float32 (`_half_up`): at float16 ``z = 0.95``, ``(1-z)^-4`` alone
     is past float16's range while the derivative is not.
