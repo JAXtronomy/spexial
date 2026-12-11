@@ -1286,6 +1286,7 @@ def test_half_precision_through_the_traced_branch_dispatch(dtype):
         (0.5, 30.0, 0.7),
         (2.0, 0.45, 1 - 2.0**-53),
         (2.0, 0.3, 1 - 1e-15),
+        (2.5, 50.0, 1e-250),  # the true values underflow to 0
     ],
 )
 def test_mixed_derivative_with_a_parameter_first(argnum, a, b, z):
@@ -1341,3 +1342,53 @@ def test_overflow_is_inf_for_extreme_negative_b(dtype, a, b):
         jnp.asarray(a, dtype), jnp.asarray(b, dtype), jnp.asarray(0.5, dtype)
     )
     assert np.isposinf(float(got))
+
+
+def test_second_parameter_derivatives_with_a_reverse_outer_pass_at_large_a():
+    """The second ``b``- and mixed ``a``-``b`` derivative, reverse over reverse.
+
+    At (3108.27, -18.01, 1 - 1.2e-13) the value is 1.8e231. The binomial scan
+    keeps ``(1-a)_m w0^m / m!`` and ``(w/w0)^m`` bounded, where ``a^m / m!``
+    against an underflowed ``w^m`` is ``0 * inf`` in reverse mode. References:
+    mpmath, 50 digits.
+    """
+    a, b, z = 3108.2660137690245, -18.012747207332556, 0.9999999999998764
+    args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
+    f = sp.incomplete_beta
+    np.testing.assert_allclose(
+        float(jax.grad(jax.grad(f, 1), 1)(*args)), 1.5819705e234, rtol=1e-7
+    )
+    np.testing.assert_allclose(
+        float(jax.grad(jax.grad(f, 0), 1)(*args)), 6.9758014e219, rtol=1e-7
+    )
+
+
+def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes():
+    """``a``- then ``b``- and ``b``- then ``z``-derivatives at (50, -200, 0.97).
+
+    The value there is 4e301.
+    """
+    args = (jnp.asarray(50.0), jnp.asarray(-200.0), jnp.asarray(0.97))
+    for inner, outer in ((0, 1), (1, 2)):
+        rev = float(jax.grad(jax.grad(sp.incomplete_beta, inner), outer)(*args))
+        fwd = float(jax.jacfwd(jax.grad(sp.incomplete_beta, inner), outer)(*args))
+        assert np.isfinite(rev)
+        np.testing.assert_allclose(rev, fwd, rtol=1e-10)
+
+
+def test_large_a_value_past_the_binomial_coefficient_overflow():
+    """The value is finite where ``a^m / m!`` overflows.
+
+    That is ``a ~ 2e6`` in float64 and 150 in float32.
+
+    References: mpmath, 60 digits (the float32 one at ``z = float32(1 - 1e-6)``).
+    """
+    f = sp.incomplete_beta
+    np.testing.assert_allclose(
+        float(f(2e6, -3.0, 1 - 1e-7)), 2.4944726010180835e20, rtol=1e-10
+    )
+    np.testing.assert_allclose(
+        float(f(jnp.float32(150), jnp.float32(-5), jnp.float32(1 - 1e-6))),
+        1.87198734e29,
+        rtol=1e-5,
+    )

@@ -282,58 +282,61 @@ def _expand_parts(
         # does not matter.
         up = jnp.maximum(log_r_b, 0.0)
         log_scale = b * log_w0 + up
-        w0_factor: AnyArray | None = jnp.exp(-up)
+        w0_factor: AnyArrayLike = jnp.exp(-up)
         w_start = jnp.where(at_0, 0.0, jnp.exp(log_r_b - up))
     else:
         log_scale = b * log_w0
-        w0_factor = None
+        w0_factor = 1.0
         w_start = jnp.where(at_0, 0.0, jnp.exp(log_r_b))
 
+    # Each term is w0^m (A - rho_m) coeff_m / s with coeff_m = (1-a)_m / m! and
+    # rho_m = w_m / w0_m = (w / w0)^m times its start, so the scan carries
+    # c_m = coeff_m w0^m and rho_m: both stay O(1) however large `a` is (|c_m|
+    # stays below about 6 over the `_NTERMS` steps for `_large_z`'s w0 = 1/2 at
+    # a <= 8.5 and below 2 for `_large_a`'s w0), where coeff_m alone, about
+    # a^m / m!, overflows past a ~ 2e6 (and past 100 in float32).
+    #
     # The one step with |s| < `_NEAR` is skipped here and added afterwards; the
-    # scan only records its coefficient, `s` and w0^m (scalars). Everything but
-    # `total` and `w_m` is a scalar (and `w0_factor`, per point), so a step costs
-    # each point a subtraction, a division by a scalar, a multiply-add and a
-    # multiply (and one more multiply per point).
+    # scan only records its c_m and `s` (scalars). Everything but `total` and
+    # `rho_m` is a scalar (and `w0_factor`, per point), so a step costs each
+    # point a subtraction, a division by a scalar, a multiply-add and a
+    # multiply.
     Carry = tuple[AnyArrayLike, ...]
+    ratio = w / w0  # <= 1 above the hand-over, 0 at w = 0
 
     def step(carry: Carry, m: ScalarLike, /) -> tuple[Carry, None]:
-        # coeff = (1-a)_m / m!
-        total, w_m, w0_m, coeff, near_coeff, near_s, near_w0_m = carry
+        total, rho_m, c_m, near_c, near_s = carry
         s = b + m
         in_band = jnp.abs(s) < _NEAR
-        w0_term = w0_m if w0_factor is None else w0_factor * w0_m
-        # Divided per point, not folded into one scalar coeff / s: reverse mode
-        # would then form the cotangent ct * (w0^m - w_m) before the 1 / s^2
-        # that tames it, and overflow where the value is finite but huge
-        # (about 1e302 at a = 12, b = -200, z = 0.97).
-        in_coeff = jnp.where(in_band, 0.0, coeff)
-        total = total + in_coeff * ((w0_term - w_m) / jnp.where(in_band, 1.0, s))
-        near_coeff = jnp.where(in_band, coeff, near_coeff)
+        # Divided per point, not folded into one scalar c / s: folded, reverse
+        # mode forms the cotangent ct * (A - rho_m) before the 1 / s^2 that
+        # tames it, and the b- and a-gradients lose about 1e-13 relative where
+        # the value nears 1e307, against about 1e-14 divided per point.
+        in_c = jnp.where(in_band, 0.0, c_m)
+        total = total + in_c * ((w0_factor - rho_m) / jnp.where(in_band, 1.0, s))
+        near_c = jnp.where(in_band, c_m, near_c)
         near_s = jnp.where(in_band, s, near_s)
-        near_w0_m = jnp.where(in_band, w0_m, near_w0_m)
-        next_coeff = coeff * (m + 1.0 - a) / (m + 1.0)
-        carry = (total, w_m * w, w0_m * w0, next_coeff, near_coeff, near_s, near_w0_m)
+        next_c = c_m * (m + 1.0 - a) / (m + 1.0) * w0
+        carry = (total, rho_m * ratio, next_c, near_c, near_s)
         return carry, None
 
     zero = jnp.zeros_like(log_w0 * b)  # floating, weakly typed if both are
-    one = jnp.ones_like(log_w0 * b)
-    init = (jnp.zeros_like(w), w_start, one, jnp.ones_like(a), zero, zero, zero)
-    (total, _, _, _, near_coeff, near_s, near_w0_m), _ = jax.lax.scan(
+    init = (jnp.zeros_like(w), w_start, jnp.ones_like(a * w0), zero, zero)
+    (total, _, _, near_c, near_s), _ = jax.lax.scan(
         step, init, jnp.arange(_NTERMS), unroll=_UNROLL
     )
-    # The skipped step, relative to w0^b: with y = -s delta,
-    # (w0^s - w^s) / s / w0^b = w0^m (1 - e^y) / s = w0^m delta expm1(y) / y,
-    # which cancels for no s. At w = 0 there is nothing to cancel -- w^s = 0 for
-    # s > 0 -- so it is w0^m / s, a scalar (s <= 0 at w = 0 is the pole, which
-    # the callers handle; `s` is guarded only to keep `nan` out of the mask).
+    # The skipped step, relative to w0^b: with y = -s delta and c_m its
+    # coefficient times w0^m, (w0^s - w^s) / s / w0^b = c_m (1 - e^y) / s
+    # = c_m delta expm1(y) / y, which cancels for no s. At w = 0 there is
+    # nothing to cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar
+    # (s <= 0 at w = 0 is the pole, which the callers handle; `s` is guarded
+    # only to keep `nan` out of the mask).
     # The scale there is w0^b, since w^b = 0.
-    near = near_coeff * near_w0_m * delta * _expm1_over(-near_s * delta)
-    if w0_factor is not None:
-        near = w0_factor * near
+    near = w0_factor * near_c * delta * _expm1_over(-near_s * delta)
     # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows
     # this quotient's derivative, and the `where` turns its zero cotangent into
     # `0 * inf = nan` in the b-gradient.
-    near_at_0 = near_coeff * near_w0_m / jnp.where(at_0 & (near_s > 0), near_s, 1.0)
+    near_at_0 = near_c / jnp.where(at_0 & (near_s > 0), near_s, 1.0)
     return log_scale, total + jnp.where(at_0, near_at_0, near)
 
 
@@ -469,7 +472,10 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # fraction far above x0 at large b, where it went negative (-27.9 at
     # (2, 1000)), and its `log` made the masked gradients `nan`.
     endpoint = (z == 0) | (z == 1)
-    zs = jnp.where(z == 0, 0.5 * x0, jnp.where(z == 1, 0.5 * (1.0 + x0), z))
+    # Constant: a derivative through `x0` makes `-a/z^2 * 0` a nan at tiny z
+    # under a reverse-mode outer pass.
+    fill = jax.lax.stop_gradient(jnp.where(z == 0, 0.5 * x0, 0.5 * (1.0 + x0)))
+    zs = jnp.where(endpoint, fill, z)
     log_front = a * jnp.log(zs) + b * _log1m(zs)
     # In z's dtype: a weak float64 per-lane array would run the whole recurrence
     # in float64 for a float32 z under x64.
