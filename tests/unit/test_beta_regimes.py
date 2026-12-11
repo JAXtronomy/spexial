@@ -1364,7 +1364,10 @@ def test_second_parameter_derivatives_with_a_reverse_outer_pass_at_large_a():
 
 
 def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes():
-    """``a``- then ``b``- and ``b``- then ``z``-derivative at (50, -200, 0.97), value 4e301."""
+    """``a``- then ``b``- and ``b``- then ``z``-derivatives at (50, -200, 0.97).
+
+    The value there is 4e301.
+    """
     args = (jnp.asarray(50.0), jnp.asarray(-200.0), jnp.asarray(0.97))
     for inner, outer in ((0, 1), (1, 2)):
         rev = float(jax.grad(jax.grad(sp.incomplete_beta, inner), outer)(*args))
@@ -1374,7 +1377,9 @@ def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes():
 
 
 def test_large_a_value_past_the_binomial_coefficient_overflow():
-    """The value is finite where ``a^m / m!`` overflows (``a ~ 2e6``, float64; 150, float32).
+    """The value is finite where ``a^m / m!`` overflows.
+
+    That is ``a ~ 2e6`` in float64 and 150 in float32.
 
     References: mpmath, 60 digits (the float32 one at ``z = float32(1 - 1e-6)``).
     """
