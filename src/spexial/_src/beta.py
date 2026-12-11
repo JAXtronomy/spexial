@@ -291,10 +291,10 @@ def _expand_parts(
 
     # Each term is w0^m (A - rho_m) coeff_m / s with coeff_m = (1-a)_m / m! and
     # rho_m = w_m / w0_m = (w / w0)^m times its start, so the scan carries
-    # c_m = coeff_m w0^m and rho_m: both stay O(1) however large `a` is
-    # (|c_m| <= ((a-1) w0)^m / m!, under 2^m / m! for `_large_a`'s w0), where
-    # coeff_m alone, about a^m / m!, overflows past a ~ 1e6 (and past 100 in
-    # float32).
+    # c_m = coeff_m w0^m and rho_m: both stay O(1) however large `a` is (|c_m|
+    # stays below about 6 over the `_NTERMS` steps for `_large_z`'s w0 = 1/2 at
+    # a <= 8.5 and below 2 for `_large_a`'s w0), where coeff_m alone, about
+    # a^m / m!, overflows past a ~ 2e6 (and past 100 in float32).
     #
     # The one step with |s| < `_NEAR` is skipped here and added afterwards; the
     # scan only records its c_m and `s` (scalars). Everything but `total` and
