@@ -472,9 +472,8 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # fraction far above x0 at large b, where it went negative (-27.9 at
     # (2, 1000)), and its `log` made the masked gradients `nan`.
     endpoint = (z == 0) | (z == 1)
-    # Constant: it only stands in where the term is zeroed, and a derivative
-    # through `x0` makes `-a/z^2 * 0` a nan at tiny z under a reverse-mode outer
-    # pass.
+    # Constant: a derivative through `x0` makes `-a/z^2 * 0` a nan at tiny z
+    # under a reverse-mode outer pass.
     fill = jax.lax.stop_gradient(jnp.where(z == 0, 0.5 * x0, 0.5 * (1.0 + x0)))
     zs = jnp.where(endpoint, fill, z)
     log_front = a * jnp.log(zs) + b * _log1m(zs)

@@ -1286,6 +1286,7 @@ def test_half_precision_through_the_traced_branch_dispatch(dtype):
         (0.5, 30.0, 0.7),
         (2.0, 0.45, 1 - 2.0**-53),
         (2.0, 0.3, 1 - 1e-15),
+        (2.5, 50.0, 1e-250),  # the true values underflow to 0
     ],
 )
 def test_mixed_derivative_with_a_parameter_first(argnum, a, b, z):
@@ -1370,17 +1371,6 @@ def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes():
         fwd = float(jax.jacfwd(jax.grad(sp.incomplete_beta, inner), outer)(*args))
         assert np.isfinite(rev)
         np.testing.assert_allclose(rev, fwd, rtol=1e-10)
-
-
-def test_mixed_z_derivatives_at_tiny_z_with_a_reverse_outer_pass():
-    """``d/da d/dz`` and ``d/db d/dz`` are 0 at ``z = 1e-250``: the true values,
-    about ``z^a``, are far below the float range, and reverse mode must not
-    multiply a masked zero by ``a / z^2 = inf``.
-    """
-    args = (jnp.asarray(2.5), jnp.asarray(50.0), jnp.asarray(1e-250))
-    for inner in (0, 1):
-        got = jax.grad(jax.grad(sp.incomplete_beta, inner), 2)(*args)
-        assert float(got) == 0.0
 
 
 def test_large_a_value_past_the_binomial_coefficient_overflow():
