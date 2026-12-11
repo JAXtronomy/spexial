@@ -282,11 +282,11 @@ def _expand_parts(
         # does not matter.
         up = jnp.maximum(log_r_b, 0.0)
         log_scale = b * log_w0 + up
-        w0_factor: AnyArray | None = jnp.exp(-up)
+        w0_factor: AnyArrayLike = jnp.exp(-up)
         w_start = jnp.where(at_0, 0.0, jnp.exp(log_r_b - up))
     else:
         log_scale = b * log_w0
-        w0_factor = None
+        w0_factor = 1.0
         w_start = jnp.where(at_0, 0.0, jnp.exp(log_r_b))
 
     # Each term is w0^m (A - rho_m) coeff_m / s with coeff_m = (1-a)_m / m! and
@@ -294,8 +294,7 @@ def _expand_parts(
     # c_m = coeff_m w0^m and rho_m: both stay O(1) however large `a` is
     # (|c_m| <= ((a-1) w0)^m / m!, under 2^m / m! for `_large_a`'s w0), where
     # coeff_m alone, about a^m / m!, overflows past a ~ 1e6 (and past 100 in
-    # float32), and its product with the underflowed w0^m made `0 * inf` in the
-    # reverse mode of the a-derivative and of second derivatives.
+    # float32).
     #
     # The one step with |s| < `_NEAR` is skipped here and added afterwards; the
     # scan only records its c_m and `s` (scalars). Everything but `total` and
@@ -309,13 +308,12 @@ def _expand_parts(
         total, rho_m, c_m, near_c, near_s = carry
         s = b + m
         in_band = jnp.abs(s) < _NEAR
-        w0_term = 1.0 if w0_factor is None else w0_factor
         # Divided per point, not folded into one scalar c / s: reverse mode
         # would then form the cotangent ct * (A - rho_m) before the 1 / s^2
         # that tames it, and overflow where the value is finite but huge
         # (about 1e302 at a = 12, b = -200, z = 0.97).
         in_c = jnp.where(in_band, 0.0, c_m)
-        total = total + in_c * ((w0_term - rho_m) / jnp.where(in_band, 1.0, s))
+        total = total + in_c * ((w0_factor - rho_m) / jnp.where(in_band, 1.0, s))
         near_c = jnp.where(in_band, c_m, near_c)
         near_s = jnp.where(in_band, s, near_s)
         next_c = c_m * (m + 1.0 - a) / (m + 1.0) * w0
@@ -333,9 +331,7 @@ def _expand_parts(
     # s > 0 -- so it is w0^m / s, a scalar (s <= 0 at w = 0 is the pole, which
     # the callers handle; `s` is guarded only to keep `nan` out of the mask).
     # The scale there is w0^b, since w^b = 0.
-    near = near_c * delta * _expm1_over(-near_s * delta)
-    if w0_factor is not None:
-        near = w0_factor * near
+    near = w0_factor * near_c * delta * _expm1_over(-near_s * delta)
     # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows
     # this quotient's derivative, and the `where` turns its zero cotangent into
     # `0 * inf = nan` in the b-gradient.
@@ -475,11 +471,9 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # fraction far above x0 at large b, where it went negative (-27.9 at
     # (2, 1000)), and its `log` made the masked gradients `nan`.
     endpoint = (z == 0) | (z == 1)
-    # The substitute carries no derivative: it only stands in where the term is
-    # zeroed. Depending on `b` through `x0`, it made the mixed b- then z-
-    # derivative of a reverse-mode outer pass `-a/z^2 * 0 = -inf * 0 = nan` at
-    # tiny z (z = 1e-250), where `a log z` has a second derivative past the float
-    # range and the masked b-derivative of `zs` is a zero.
+    # Constant: it only stands in where the term is zeroed, and a derivative
+    # through `x0` makes `-a/z^2 * 0` a nan at tiny z under a reverse-mode outer
+    # pass.
     fill = jax.lax.stop_gradient(jnp.where(z == 0, 0.5 * x0, 0.5 * (1.0 + x0)))
     zs = jnp.where(endpoint, fill, z)
     log_front = a * jnp.log(zs) + b * _log1m(zs)

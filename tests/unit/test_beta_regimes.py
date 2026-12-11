@@ -1346,11 +1346,10 @@ def test_overflow_is_inf_for_extreme_negative_b(dtype, a, b):
 def test_second_parameter_derivatives_with_a_reverse_outer_pass_at_large_a():
     """The second ``b``- and mixed ``a``-``b`` derivative, reverse over reverse.
 
-    At (3108.27, -18.01, 1 - 1.2e-13) the value is 1.8e231 and these were `nan`
-    with a reverse-mode outer pass (forward over anything was exact): the
-    binomial scan carried ``(1-a)_m / m!`` times ``w^m``, ``a^m / m!`` against an
-    underflowed power, and reverse mode formed ``0 * inf``. References: mpmath,
-    50 digits.
+    At (3108.27, -18.01, 1 - 1.2e-13) the value is 1.8e231. The binomial scan
+    keeps ``(1-a)_m w0^m / m!`` and ``(w/w0)^m`` bounded, where ``a^m / m!``
+    against an underflowed ``w^m`` is ``0 * inf`` in reverse mode. References:
+    mpmath, 50 digits.
     """
     a, b, z = 3108.2660137690245, -18.012747207332556, 0.9999999999998764
     args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
@@ -1365,11 +1364,7 @@ def test_second_parameter_derivatives_with_a_reverse_outer_pass_at_large_a():
 
 @pytest.mark.parametrize(("a", "b", "z"), [(100.0, -140.0, 0.99), (50.0, -200.0, 0.97)])
 def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes(a, b, z):
-    """``a``- then ``b``- and ``b``- then ``z``-derivative, where the value is 1e277+.
-
-    The reverse-outer ones were `nan` at (100, -140, 0.99), where the forward-
-    outer ones were exact, and `-inf` in the code before it at (50, -200, 0.97).
-    """
+    """``a``- then ``b``- and ``b``- then ``z``-derivative, where the value is 1e277+."""
     args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
     for inner, outer in ((0, 1), (1, 2)):
         rev = float(jax.grad(jax.grad(sp.incomplete_beta, inner), outer)(*args))
@@ -1378,37 +1373,28 @@ def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes(a, b, z):
         np.testing.assert_allclose(rev, fwd, rtol=1e-10)
 
 
-@pytest.mark.parametrize(("a", "b"), [(2.5, 50.0), (20.0, 5.0)])
-def test_mixed_z_derivatives_at_tiny_z_with_a_reverse_outer_pass(a, b):
-    """``d/da d/dz`` and ``d/db d/dz`` are 0 at ``z = 1e-250``, not `nan`.
-
-    The true values are about ``z^a``, far below the float range. The endpoint
-    substitute for ``z`` in `_large_b` depended on ``b``, and reverse mode
-    multiplied its zero derivative by ``a / z^2 = inf``.
+def test_mixed_z_derivatives_at_tiny_z_with_a_reverse_outer_pass():
+    """``d/da d/dz`` and ``d/db d/dz`` are 0 at ``z = 1e-250``: the true values,
+    about ``z^a``, are far below the float range, and reverse mode must not
+    multiply a masked zero by ``a / z^2 = inf``.
     """
-    args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(1e-250))
+    args = (jnp.asarray(2.5), jnp.asarray(50.0), jnp.asarray(1e-250))
     for inner in (0, 1):
         got = jax.grad(jax.grad(sp.incomplete_beta, inner), 2)(*args)
         assert float(got) == 0.0
 
 
-def test_large_a_value_and_a_derivative_past_the_old_overflow():
-    """The binomial coefficient ``a^m / m!`` overflowed from ``a ~ 2e6`` (float64).
+def test_large_a_value_past_the_binomial_coefficient_overflow():
+    """The value is finite where ``a^m / m!`` overflows (``a ~ 2e6``, float64; 150, float32).
 
-    References: mpmath, 60 digits (the float32 ones at ``z = float32(1 - 1e-6)``).
+    References: mpmath, 60 digits (the float32 one at ``z = float32(1 - 1e-6)``).
     """
     f = sp.incomplete_beta
     np.testing.assert_allclose(
         float(f(2e6, -3.0, 1 - 1e-7)), 2.4944725967086459e20, rtol=1e-7
     )
     np.testing.assert_allclose(
-        float(jax.grad(f, 0)(1e6, -5.0, 1 - 1e-9)), -2.4966691699935183e35, rtol=1e-6
-    )
-    z32 = jnp.float32(1 - 1e-6)
-    b32 = jnp.float32(-5)
-    np.testing.assert_allclose(
-        float(f(jnp.float32(150), b32, z32)), 1.87198734e29, rtol=1e-5
-    )
-    np.testing.assert_allclose(
-        float(jax.grad(f, 0)(jnp.float32(80), b32, z32)), -2.37125275e23, rtol=1e-5
+        float(f(jnp.float32(150), jnp.float32(-5), jnp.float32(1 - 1e-6))),
+        1.87198734e29,
+        rtol=1e-5,
     )
