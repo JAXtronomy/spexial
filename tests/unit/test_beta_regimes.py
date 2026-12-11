@@ -1390,7 +1390,7 @@ def test_large_a_value_past_the_binomial_coefficient_overflow():
     """
     f = sp.incomplete_beta
     np.testing.assert_allclose(
-        float(f(2e6, -3.0, 1 - 1e-7)), 2.4944725967086459e20, rtol=1e-7
+        float(f(2e6, -3.0, 1 - 1e-7)), 2.4944726010180835e20, rtol=1e-10
     )
     np.testing.assert_allclose(
         float(f(jnp.float32(150), jnp.float32(-5), jnp.float32(1 - 1e-6))),
