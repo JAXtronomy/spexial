@@ -308,10 +308,10 @@ def _expand_parts(
         total, rho_m, c_m, near_c, near_s = carry
         s = b + m
         in_band = jnp.abs(s) < _NEAR
-        # Divided per point, not folded into one scalar c / s: reverse mode
-        # would then form the cotangent ct * (A - rho_m) before the 1 / s^2
-        # that tames it, and overflow where the value is finite but huge
-        # (about 1e302 at a = 12, b = -200, z = 0.97).
+        # Divided per point, not folded into one scalar c / s: folded, reverse
+        # mode forms the cotangent ct * (A - rho_m) before the 1 / s^2 that
+        # tames it, and the b- and a-gradients lose about 1e-13 relative where
+        # the value nears 1e307, against about 1e-14 divided per point.
         in_c = jnp.where(in_band, 0.0, c_m)
         total = total + in_c * ((w0_factor - rho_m) / jnp.where(in_band, 1.0, s))
         near_c = jnp.where(in_band, c_m, near_c)
@@ -325,11 +325,12 @@ def _expand_parts(
     (total, _, _, near_c, near_s), _ = jax.lax.scan(
         step, init, jnp.arange(_NTERMS), unroll=_UNROLL
     )
-    # The skipped step, relative to w0^b: with y = -s delta,
-    # (w0^s - w^s) / s / w0^b = w0^m (1 - e^y) / s = w0^m delta expm1(y) / y,
-    # which cancels for no s. At w = 0 there is nothing to cancel -- w^s = 0 for
-    # s > 0 -- so it is w0^m / s, a scalar (s <= 0 at w = 0 is the pole, which
-    # the callers handle; `s` is guarded only to keep `nan` out of the mask).
+    # The skipped step, relative to w0^b: with y = -s delta and c_m its
+    # coefficient times w0^m, (w0^s - w^s) / s / w0^b = c_m (1 - e^y) / s
+    # = c_m delta expm1(y) / y, which cancels for no s. At w = 0 there is
+    # nothing to cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar
+    # (s <= 0 at w = 0 is the pole, which the callers handle; `s` is guarded
+    # only to keep `nan` out of the mask).
     # The scale there is w0^b, since w^b = 0.
     near = w0_factor * near_c * delta * _expm1_over(-near_s * delta)
     # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows

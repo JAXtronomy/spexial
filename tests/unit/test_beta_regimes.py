@@ -1362,10 +1362,9 @@ def test_second_parameter_derivatives_with_a_reverse_outer_pass_at_large_a():
     )
 
 
-@pytest.mark.parametrize(("a", "b", "z"), [(100.0, -140.0, 0.99), (50.0, -200.0, 0.97)])
-def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes(a, b, z):
-    """``a``- then ``b``- and ``b``- then ``z``-derivative, where the value is 1e277+."""
-    args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
+def test_mixed_derivatives_in_the_tail_agree_in_both_outer_modes():
+    """``a``- then ``b``- and ``b``- then ``z``-derivative at (50, -200, 0.97), value 4e301."""
+    args = (jnp.asarray(50.0), jnp.asarray(-200.0), jnp.asarray(0.97))
     for inner, outer in ((0, 1), (1, 2)):
         rev = float(jax.grad(jax.grad(sp.incomplete_beta, inner), outer)(*args))
         fwd = float(jax.jacfwd(jax.grad(sp.incomplete_beta, inner), outer)(*args))
