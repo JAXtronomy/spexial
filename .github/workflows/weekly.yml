@@ -72,9 +72,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # `--no-build`: resolution covers every extra, including `cuda12`, and with
+      # pre-releases allowed it picks NVIDIA's `nvidia-*-cu12` dev placeholders.
+      # Those are sdist-only stubs whose build downloads a wheel from
+      # pypi.nvidia.com, and the download has failed its own sha256 check. With
+      # `--no-build` uv skips versions that have no wheel and takes the newest
+      # one that does. Everything this job installs ships wheels.
       - name: Install with pre-release deps (alpha/beta/rc/nightly)
         run:
           uv sync --no-default-groups --group test --upgrade --prerelease=allow
+          --no-build
 
       - name: Test
         run: uv run --no-sync pytest -n logical --dist=loadfile
