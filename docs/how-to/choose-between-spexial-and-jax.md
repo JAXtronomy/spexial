@@ -37,11 +37,15 @@ This is the only entry on this page where the choice is not a trade-off.
 
 If the **Cartesian gradient on the z-axis** matters to you, neither `sph_harm_y` will do — see `sph_harm_y_cart` below, and [Why upstream cannot fix this one](../explanation/why-not-upstream.md#the-case-upstream-cannot-fix-at-all).
 
+### `gammaincinv`, `gammainccinv` — use JAX if your floor allows it
+
+`jax.scipy.special.gammaincinv` and `gammainccinv` arrived in **jax 0.12.1**. They are accurate and differentiable, keep the same backward residual as `spexial`'s, and differentiate about 1.4x faster at 10,000 points, so prefer them on 0.12.1 or later. `spexial` has them for the jax versions below that, where JAX has the forward `gammainc` and `gammaincc` but neither inverse; they follow `scipy.special.gammaincinv` in name, argument order, domain and edge cases.
+
 ### `comb` — use JAX if your floor allows it
 
 `jax.scipy.special.comb` arrived in **jax 0.10.2**. Above that floor the two are equivalent and JAX's is marginally faster. `spexial.comb` exists because this project supports jax from 0.7.2, where JAX has no `comb` at all.
 
-This is the one row in the coverage table marked `redundant-above-floor`: when `spexial`'s minimum jax rises to 0.10.2, `comb` becomes a re-export, then deprecated, then removed. If you are already on 0.10.2 or later, prefer JAX's and you will never notice the transition.
+These are the rows in the coverage table marked `redundant-above-floor`: when `spexial`'s minimum jax rises to 0.10.2, `comb` becomes a re-export, then deprecated, then removed. If you are already on 0.10.2 or later, prefer JAX's and you will never notice the transition.
 
 ## Functions with no JAX counterpart
 
@@ -55,7 +59,6 @@ There is no decision to make for these — JAX has nothing at any version:
 | `sech` | the hyperbolic secant, with a gradient that stays finite and accurate where `1 / cosh(x)` has a `nan` gradient (compare `mpmath.sech`) |
 | `eval_gegenbauer` | Gegenbauer polynomials |
 | `eval_gegenbauers` | every order up to `n` in one pass; no counterpart anywhere |
-| `gammaincinv`, `gammainccinv` | the inverses in `x` of `gammainc` and `gammaincc`, which JAX has only in the forward direction (compare `scipy.special.gammaincinv`) |
 | `incomplete_beta` | the **unregularized** $B(a,b,z)$ — `betainc` is the regularized $I_z(a,b)$, and `beta * betainc` is `nan` for $b \le 0$ |
 | `sph_legendre_p` | normalized associated Legendre — in `scipy.special` since 1.15, never in JAX |
 | `sph_harm_y_cart` | spherical harmonic from a **Cartesian** direction: correct gradients on the z-axis, where the $(\theta, \phi)$ form gives exactly zero |
@@ -74,14 +77,14 @@ The table above is generated from a registry that ships with the package, and it
 >>> from spexial.registry import REGISTRY, Status
 >>> unique = sorted(k for k, v in REGISTRY.items() if v.status is Status.UNIQUE)
 >>> unique[:4]
-['eval_gegenbauer', 'eval_gegenbauers', 'gammainccinv', 'gammaincinv']
+['eval_gegenbauer', 'eval_gegenbauers', 'incomplete_beta', 'k0']
 >>> unique[4:9]
-['incomplete_beta', 'k0', 'k0e', 'k1', 'k1e']
+['k0e', 'k1', 'k1e', 'k2', 'k2e']
 >>> unique[9:14]
-['k2', 'k2e', 'polylog', 'sech', 'sph_harm_y_cart']
+['polylog', 'sech', 'sph_harm_y_cart', 'sph_harm_y_cart_all',
+ 'sph_harm_y_cart_all_terms']
 >>> unique[14:]
-['sph_harm_y_cart_all', 'sph_harm_y_cart_all_terms', 'sph_legendre_p',
- 'spherical_jn', 'spherical_jn_all']
+['sph_legendre_p', 'spherical_jn', 'spherical_jn_all']
 
 ```
 
@@ -89,7 +92,7 @@ To see which functions JAX has caught up on and could be dropped once the floor 
 
 ```pycon
 >>> [k for k, v in REGISTRY.items() if v.status is Status.REDUNDANT_ABOVE_FLOOR]
-['comb']
+['gammaincinv', 'gammainccinv', 'comb']
 
 ```
 

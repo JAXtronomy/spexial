@@ -186,6 +186,9 @@ def test_jax_autodiff_claim_is_true(name):
     call = {
         "zeta": lambda a: fn(a, 1.0),
         "comb": lambda a: fn(a, 2.0),
+        # `y` is a probability, so scale the shared probe point into (0, 1).
+        "gammaincinv": lambda a: fn(2.0, a / 5.0),
+        "gammainccinv": lambda a: fn(2.0, a / 5.0),
         # Four arguments, and `n`/`m` must be *arrays* of the same length as
         # `theta`: upstream pairs them positionally rather than broadcasting,
         # which is the defect `spexial.sph_harm_y` exists to avoid. Probing it

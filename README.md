@@ -63,7 +63,7 @@ Array([-1.    ,  0.4375, -0.    , -0.4375,  1.    ], dtype=float64)
 | `gamma` | `gamma` — JAX's value, plus an analytic derivative |
 | `eval_gegenbauer` | `eval_gegenbauer` |
 | `eval_gegenbauers` | -- returns every order up to `n` |
-| `gammaincinv`, `gammainccinv` | `gammaincinv`, `gammainccinv` — the inverses of the regularized incomplete gamma functions, which JAX does not have |
+| `gammaincinv`, `gammainccinv` | `gammaincinv`, `gammainccinv` — the inverses of the regularized incomplete gamma functions; JAX has them from 0.12.1 |
 | `incomplete_beta` | -- the _unregularized_ `B(a, b, z)`; `betainc` is the regularized form |
 | `k0`, `k1`, `k2` | `k0`, `k1`, `kn` |
 | `k0e`, `k1e`, `k2e` | `k0e`, `k1e`, `kve` — scaled by `e^z`, no upper limit |

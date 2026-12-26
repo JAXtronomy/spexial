@@ -27,7 +27,7 @@ import spexial as sp
 | --- | --- | --- |
 | `comb(N, k)` | `comb` | the `exact=False` variant, via `gammaln` |
 | `gamma(x)` | `gamma` | JAX's value, plus an analytic derivative; complex on jax >= 0.10.2 |
-| `gammaincinv(a, y)`, `gammainccinv(a, y)` | `gammaincinv`, `gammainccinv` | inverse of `jax.scipy.special.gammainc` / `gammaincc` in `x`; gamma quantile and survival inverse; real only |
+| `gammaincinv(a, y)`, `gammainccinv(a, y)` | `gammaincinv`, `gammainccinv` | inverse of `jax.scipy.special.gammainc` / `gammaincc` in `x`; gamma quantile and survival inverse; real only; on jax >= 0.12.1 prefer `jax.scipy.special.gammaincinv` / `gammainccinv` |
 | `eval_gegenbauer(n, alpha, x)` | `eval_gegenbauer` | `n` is a static integer |
 | `eval_gegenbauers(n, alpha, x)` | -- | all orders `0..n` at once |
 | `k0(z)`, `k1(z)`, `k2(z)` | `k0`, `k1`, `kn` | modified Bessel, 2nd kind |

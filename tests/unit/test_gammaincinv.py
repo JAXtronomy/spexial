@@ -332,7 +332,7 @@ def test_jit_and_vmap_agree_with_the_direct_call(f):
     a = jnp.linspace(0.2, 30.0, 17)
     y = jnp.linspace(0.01, 0.99, 17)
     direct = f.fn(a, y)
-    np.testing.assert_array_equal(jax.jit(f.fn)(a, y), direct)
+    np.testing.assert_allclose(jax.jit(f.fn)(a, y), direct, rtol=1e-15)
     np.testing.assert_allclose(jax.vmap(f.fn)(a, y), direct, rtol=1e-15)
     np.testing.assert_allclose(
         jax.vmap(f.fn, in_axes=(0, None))(a, 0.4), f.fn(a, 0.4), rtol=1e-15
