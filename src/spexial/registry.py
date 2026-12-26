@@ -9,14 +9,14 @@ Examples
 >>> from spexial.registry import REGISTRY, Status
 >>> unique = sorted(k for k, v in REGISTRY.items() if v.status is Status.UNIQUE)
 >>> unique[:4]
-['eval_gegenbauer', 'eval_gegenbauers', 'incomplete_beta', 'k0']
+['eval_gegenbauer', 'eval_gegenbauers', 'gammainccinv', 'gammaincinv']
 >>> unique[4:9]
-['k0e', 'k1', 'k1e', 'k2', 'k2e']
+['incomplete_beta', 'k0', 'k0e', 'k1', 'k1e']
 >>> unique[9:14]
-['polylog', 'sech', 'sph_harm_y_cart', 'sph_harm_y_cart_all',
- 'sph_harm_y_cart_all_terms']
+['k2', 'k2e', 'polylog', 'sech', 'sph_harm_y_cart']
 >>> unique[14:]
-['sph_legendre_p', 'spherical_jn', 'spherical_jn_all']
+['sph_harm_y_cart_all', 'sph_harm_y_cart_all_terms', 'sph_legendre_p',
+ 'spherical_jn', 'spherical_jn_all']
 
 """
 

@@ -528,6 +528,56 @@ _ROWS: Final = (
         ),
     ),
     Coverage(
+        name="gammaincinv",
+        jax_name=None,
+        jax_since=None,
+        jax_support=Support.NONE,
+        scipy_array_api=Support.NONE,
+        status=Status.UNIQUE,
+        custom_jvp=True,
+        derivative=(
+            "dx/dy = 1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)"
+        ),
+        cost=Cost(
+            speed=0.81,
+            memory=32_000 / 5_120_072,
+            against="differentiating through the Halley iterations",
+        ),
+        notes=(
+            "JAX has the forward `gammainc` and `gammaincc` but neither inverse, "
+            "and scipy's does not dispatch on JAX arrays (eager only, with "
+            "`SCIPY_ARRAY_API=1`, verified on scipy 1.17.1). Four Halley steps "
+            "on log P as a function of log x, from a regime-dependent start, "
+            "using upstream's `gammainc`/`gammaincc` for the value. The custom "
+            "JVP is implicit differentiation, so the backward pass keeps the "
+            "primal and not the iterations: 160x less residual, at 0.7-0.8x the "
+            "wall-clock at 1,000 to 10,000 points."
+        ),
+    ),
+    Coverage(
+        name="gammainccinv",
+        jax_name=None,
+        jax_since=None,
+        jax_support=Support.NONE,
+        scipy_array_api=Support.NONE,
+        status=Status.UNIQUE,
+        custom_jvp=True,
+        derivative=(
+            "dx/dy = -1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)"
+        ),
+        cost=Cost(
+            speed=0.67,
+            memory=32_000 / 5_120_072,
+            against="differentiating through the Halley iterations",
+        ),
+        notes=(
+            "The upper-tail partner of `gammaincinv`, from the same solver. A "
+            "small `y` keeps its digits, which `gammaincinv(a, 1 - y)` loses to "
+            "the subtraction. Cost as for `gammaincinv`; the speed ratio is "
+            "noisy at 1,000 points (1.25x there)."
+        ),
+    ),
+    Coverage(
         name="spence",
         jax_name="spence",
         jax_since="*",

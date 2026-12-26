@@ -34,6 +34,8 @@ It is also the roadmap. A function upstream covers everywhere `spexial` supports
 | `spherical_jn_all` | -- | -- | -- | yes | -- | -- | only here |
 | `incomplete_beta` | -- | -- | -- | yes | 0.007x (142.9x better) | 0.0144x (69.4x better) | only here |
 | `sech` | -- | -- | -- | yes | 1.8x (1.8x worse) | 0.32x (3.1x better) | only here |
+| `gammaincinv` | -- | -- | -- | yes | 0.81x (1.2x better) | 0.00625x (160.0x better) | only here |
+| `gammainccinv` | -- | -- | -- | yes | 0.67x (1.5x better) | 0.00625x (160.0x better) | only here |
 | `spence` | yes (all >= 0.7.2) | value + autodiff | value + autodiff | yes | 0.2x (5.0x better) | 0.026x (38.5x better) | extends upstream |
 | `zeta` | yes (all >= 0.7.2) | value + autodiff | -- | -- | 1.08x (1.1x worse) | -- | extends upstream |
 | `comb` | yes (>= 0.10.2) | value + autodiff | -- | -- | 1.07x (1.1x worse) | -- | redundant above floor |
@@ -136,6 +138,20 @@ It is also the roadmap. A function upstream covers everywhere `spexial` supports
     Derivative: `-sech(x) tanh(x)`.
 
     Gradient cost vs differentiating the stable value form: speed 1.8x (1.8x worse), memory 0.32x (3.1x better).
+
+`gammaincinv`
+:   JAX has the forward `gammainc` and `gammaincc` but neither inverse, and scipy's does not dispatch on JAX arrays (eager only, with `SCIPY_ARRAY_API=1`, verified on scipy 1.17.1). Four Halley steps on log P as a function of log x, from a regime-dependent start, using upstream's `gammainc`/`gammaincc` for the value. The custom JVP is implicit differentiation, so the backward pass keeps the primal and not the iterations: 160x less residual, at 0.7-0.8x the wall-clock at 1,000 to 10,000 points.
+
+    Derivative: `dx/dy = 1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)`.
+
+    Gradient cost vs differentiating through the Halley iterations: speed 0.81x (1.2x better), memory 0.00625x (160.0x better).
+
+`gammainccinv`
+:   The upper-tail partner of `gammaincinv`, from the same solver. A small `y` keeps its digits, which `gammaincinv(a, 1 - y)` loses to the subtraction. Cost as for `gammaincinv`; the speed ratio is noisy at 1,000 points (1.25x there).
+
+    Derivative: `dx/dy = -1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)`.
+
+    Gradient cost vs differentiating through the Halley iterations: speed 0.67x (1.5x better), memory 0.00625x (160.0x better).
 
 `spence`
 :   JAX has had `spence` since before our floor, but it is real-only and raises on complex input; this accepts both, which is the reason the row exists. It also wins on both cost columns -- 5.0x faster on 38.5x less residual -- because the analytic derivative log(z)/(1-z) is simply the integrand of the definition. The custom JVP is not merely an optimisation here: `lax.select` evaluates every branch, so differentiating the implementation yields `nan` -- and JAX's own `spence` differentiates to `nan` across roughly 1 < x < 2, where ours is exact. Contributed by Colm Talbot, translated from scipy's Cython implementation.
