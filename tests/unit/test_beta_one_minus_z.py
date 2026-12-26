@@ -78,14 +78,16 @@ def test_matches_mpmath_near_z_eq_1(a, b, traced):
 def test_large_a_below_its_split_point():
     """``_large_a`` uses ``one_minus_z`` below its split point at ``a/(a+2)`` too.
 
-    At ``(60, -100)`` the front factor ``(1-z)^b`` scales the rounding of a
-    ``1 - z`` formed from ``z`` by ``|b|``: over ``1e-13`` from ``z`` alone.
+    At ``(1000, -50)`` the split is at ``x = 500``. Just below it the front
+    factor ``(1-z)^b`` scales the rounding of a ``1 - z`` formed from ``z`` by
+    ``|b| x``: over ``7e-13`` from ``z`` alone at these points, against under
+    ``1e-13`` with ``one_minus_z`` across ``x`` from 100 to 495.
     """
-    xs = [20.0, 28.0]
-    got = [float(_b_of_x(60.0, -100.0, jnp.asarray(x))) for x in xs]
+    xs = [440.0, 460.0, 490.0]
+    got = [float(_b_of_x(1000.0, -50.0, jnp.asarray(x))) for x in xs]
     with mp.workdps(50):
-        expect = [float(_mp_b(60.0, -100.0, x)) for x in xs]
-    np.testing.assert_allclose(got, expect, rtol=TOL_VALUE)
+        expect = [float(_mp_b(1000.0, -50.0, x)) for x in xs]
+    np.testing.assert_allclose(got, expect, rtol=2e-13)
 
 
 @pytest.mark.parametrize(("a", "b"), CASES)
@@ -182,7 +184,15 @@ def test_float32_at_large_a(a, b):
 
 @pytest.mark.parametrize(
     ("a", "b"),
-    [(2.0, 0.5), (2.0, -1.0), (20.0, -1.0), (20.0, 0.5), (150.0, 0.5), (1.0, -0.5)],
+    [
+        (2.0, 0.5),
+        (2.0, -1.0),
+        (20.0, -1.0),
+        (20.0, 0.5),
+        (150.0, 0.5),
+        (1000.0, 0.5),
+        (1.0, -0.5),
+    ],
 )
 def test_pole_only_at_one_minus_z_eq_0(a, b):
     """``z`` rounds to 1 long before ``1 - z`` reaches 0, where the value is finite.
@@ -210,6 +220,9 @@ def test_pole_only_at_one_minus_z_eq_0(a, b):
 def test_subnormal_one_minus_z_is_the_endpoint(w, dtype, b):
     """A subnormal ``one_minus_z`` gives the ``z = 1`` value, eager or jitted.
 
+    Jitted, the traced ``a`` and ``b`` compile another graph, which can differ
+    from the eager one by an ulp.
+
     XLA flushes it to 0 at run time but not when it folds a constant ``w``
     closed over by `jit`, which gave a finite wrong value or ``nan``.
     """
@@ -217,7 +230,7 @@ def test_subnormal_one_minus_z_is_the_endpoint(w, dtype, b):
     expect = sp.incomplete_beta(2.0, b, one, one_minus_z=jnp.zeros((), dtype))
     closed = jax.jit(lambda a, b: sp.incomplete_beta(a, b, one, one_minus_z=w))
     assert sp.incomplete_beta(2.0, b, one, one_minus_z=w) == expect
-    assert closed(2.0, b) == expect
+    np.testing.assert_allclose(closed(2.0, b), expect, rtol=4 * jnp.finfo(dtype).eps)
 
 
 @pytest.mark.parametrize("w", [0.0, 1e-310])
