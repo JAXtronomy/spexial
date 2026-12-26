@@ -73,6 +73,14 @@ def test_sech_signature() -> None:
     assert from_array.shape == (2,)
 
 
+def test_gammaincinv_signatures() -> None:
+    """`gammaincinv(a, y, /)` and `gammainccinv(a, y, /)` take two array-likes."""
+    from_scalars: Out = sp.gammaincinv(2.0, 0.5)
+    from_arrays: Out = sp.gammainccinv(jnp.asarray([2.0, 3.0]), jnp.asarray([0.5, 0.1]))
+    assert from_scalars.shape == ()
+    assert from_arrays.shape == (2,)
+
+
 def test_polylog_signature() -> None:
     """`polylog(n, z, /)` takes a static `int` order and an array-like `z`."""
     order: int = 2
