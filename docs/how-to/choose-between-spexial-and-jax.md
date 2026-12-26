@@ -55,6 +55,7 @@ There is no decision to make for these — JAX has nothing at any version:
 | `sech` | the hyperbolic secant, with a gradient that stays finite and accurate where `1 / cosh(x)` has a `nan` gradient (compare `mpmath.sech`) |
 | `eval_gegenbauer` | Gegenbauer polynomials |
 | `eval_gegenbauers` | every order up to `n` in one pass; no counterpart anywhere |
+| `gammaincinv`, `gammainccinv` | the inverses in `x` of `gammainc` and `gammaincc`, which JAX has only in the forward direction (compare `scipy.special.gammaincinv`) |
 | `incomplete_beta` | the **unregularized** $B(a,b,z)$ — `betainc` is the regularized $I_z(a,b)$, and `beta * betainc` is `nan` for $b \le 0$ |
 | `sph_legendre_p` | normalized associated Legendre — in `scipy.special` since 1.15, never in JAX |
 | `sph_harm_y_cart` | spherical harmonic from a **Cartesian** direction: correct gradients on the z-axis, where the $(\theta, \phi)$ form gives exactly zero |
@@ -73,14 +74,14 @@ The table above is generated from a registry that ships with the package, and it
 >>> from spexial.registry import REGISTRY, Status
 >>> unique = sorted(k for k, v in REGISTRY.items() if v.status is Status.UNIQUE)
 >>> unique[:4]
-['eval_gegenbauer', 'eval_gegenbauers', 'incomplete_beta', 'k0']
+['eval_gegenbauer', 'eval_gegenbauers', 'gammainccinv', 'gammaincinv']
 >>> unique[4:9]
-['k0e', 'k1', 'k1e', 'k2', 'k2e']
+['incomplete_beta', 'k0', 'k0e', 'k1', 'k1e']
 >>> unique[9:14]
-['polylog', 'sech', 'sph_harm_y_cart', 'sph_harm_y_cart_all',
- 'sph_harm_y_cart_all_terms']
+['k2', 'k2e', 'polylog', 'sech', 'sph_harm_y_cart']
 >>> unique[14:]
-['sph_legendre_p', 'spherical_jn', 'spherical_jn_all']
+['sph_harm_y_cart_all', 'sph_harm_y_cart_all_terms', 'sph_legendre_p',
+ 'spherical_jn', 'spherical_jn_all']
 
 ```
 
