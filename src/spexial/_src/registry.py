@@ -528,6 +528,63 @@ _ROWS: Final = (
         ),
     ),
     Coverage(
+        name="gammaincinv",
+        jax_name="gammaincinv",
+        jax_since="0.12.1",
+        jax_support=Support.AUTODIFF,
+        scipy_array_api=Support.NONE,
+        status=Status.REDUNDANT_ABOVE_FLOOR,
+        custom_jvp=True,
+        derivative=(
+            "dx/dy = 1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)"
+        ),
+        cost=Cost(
+            speed=0.81,
+            memory=32_000 / 5_120_072,
+            against="differentiating through the Halley iterations",
+        ),
+        notes=(
+            "Added to JAX in 0.12.1, below which `spexial` is still needed; scipy's "
+            "does not dispatch on JAX arrays (eager only, with `SCIPY_ARRAY_API=1`, "
+            "verified on scipy 1.17.1). On JAX 0.12.1 the upstream function is "
+            "accurate (1e-11 or better against scipy on `y` from 1e-300 to "
+            "1 - 1e-10) and keeps the same backward residual (1.0x), but is 1.4x "
+            "faster to differentiate at 10,000 points, so prefer it where "
+            "available. The cost column below is against differentiating "
+            "through this module's own iterations. Four Halley steps "
+            "on log P as a function of log x, from a regime-dependent start, "
+            "using upstream's `gammainc`/`gammaincc` for the value. The custom "
+            "JVP is implicit differentiation, so the backward pass keeps the "
+            "primal and not the iterations: 160x less residual, at 0.7-0.8x the "
+            "wall-clock at 1,000 to 10,000 points."
+        ),
+    ),
+    Coverage(
+        name="gammainccinv",
+        jax_name="gammainccinv",
+        jax_since="0.12.1",
+        jax_support=Support.AUTODIFF,
+        scipy_array_api=Support.NONE,
+        status=Status.REDUNDANT_ABOVE_FLOOR,
+        custom_jvp=True,
+        derivative=(
+            "dx/dy = -1/f(x), dx/da = -P_a(a, x)/f(x), f(x) = x^(a-1) e^-x / Gamma(a)"
+        ),
+        cost=Cost(
+            speed=0.67,
+            memory=32_000 / 5_120_072,
+            against="differentiating through the Halley iterations",
+        ),
+        notes=(
+            "The upper-tail partner of `gammaincinv`, from the same solver, and "
+            "also in JAX from 0.12.1 (there 1.4x faster to differentiate at "
+            "10,000 points, same residual). A small `y` keeps its digits, which "
+            "`gammaincinv(a, 1 - y)` loses to the subtraction. Cost as for "
+            "`gammaincinv`; the speed ratio is noisy at 1,000 points (1.25x "
+            "there)."
+        ),
+    ),
+    Coverage(
         name="spence",
         jax_name="spence",
         jax_since="*",

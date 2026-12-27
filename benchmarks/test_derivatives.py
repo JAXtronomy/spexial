@@ -19,6 +19,7 @@ from pytest_codspeed import BenchmarkFixture
 from benchmarks.utils import warm
 
 import spexial as sp
+from spexial._src.gammaincinv import _inverse
 
 X = jnp.linspace(0.6, 20.0, 1_000)
 Z = jnp.linspace(0.5, 20.0, 1_000)
@@ -65,6 +66,21 @@ def test_grad_sech_autodiff(benchmark: BenchmarkFixture) -> None:
 def test_grad_sech_one_over_cosh(benchmark: BenchmarkFixture) -> None:
     """`1 / cosh`, whose gradient is `nan` from |x| = 710.5."""
     benchmark(warm(jax.grad(lambda a: (1 / jnp.cosh(a)).sum()), X))
+
+
+Y = jnp.linspace(0.05, 0.95, 1_000)
+
+
+def test_grad_gammaincinv_custom_jvp(benchmark: BenchmarkFixture) -> None:
+    """`spexial.gammaincinv`, through implicit differentiation -- what ships."""
+    benchmark(warm(jax.grad(lambda y: sp.gammaincinv(2.0, y).sum()), Y))
+
+
+def test_grad_gammaincinv_autodiff(benchmark: BenchmarkFixture) -> None:
+    """Through the Halley iterations instead, for comparison."""
+    benchmark(
+        warm(jax.grad(lambda y: _inverse.fun(False, jnp.full_like(y, 2.0), y).sum()), Y)  # noqa: FBT003
+    )
 
 
 def test_grad_zeta_spexial(benchmark: BenchmarkFixture) -> None:

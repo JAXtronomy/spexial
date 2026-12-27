@@ -37,11 +37,15 @@ This is the only entry on this page where the choice is not a trade-off.
 
 If the **Cartesian gradient on the z-axis** matters to you, neither `sph_harm_y` will do — see `sph_harm_y_cart` below, and [Why upstream cannot fix this one](../explanation/why-not-upstream.md#the-case-upstream-cannot-fix-at-all).
 
+### `gammaincinv`, `gammainccinv` — use JAX if your floor allows it
+
+`jax.scipy.special.gammaincinv` and `gammainccinv` arrived in **jax 0.12.1**. They are accurate and differentiable, keep the same backward residual as `spexial`'s, and differentiate about 1.4x faster at 10,000 points, so prefer them on 0.12.1 or later. `spexial` has them for the jax versions below that, where JAX has the forward `gammainc` and `gammaincc` but neither inverse; they follow `scipy.special.gammaincinv` in name, argument order, domain and edge cases.
+
 ### `comb` — use JAX if your floor allows it
 
 `jax.scipy.special.comb` arrived in **jax 0.10.2**. Above that floor the two are equivalent and JAX's is marginally faster. `spexial.comb` exists because this project supports jax from 0.7.2, where JAX has no `comb` at all.
 
-This is the one row in the coverage table marked `redundant-above-floor`: when `spexial`'s minimum jax rises to 0.10.2, `comb` becomes a re-export, then deprecated, then removed. If you are already on 0.10.2 or later, prefer JAX's and you will never notice the transition.
+These are the rows in the coverage table marked `redundant-above-floor`: when `spexial`'s minimum jax rises to 0.10.2, `comb` becomes a re-export, then deprecated, then removed. If you are already on 0.10.2 or later, prefer JAX's and you will never notice the transition.
 
 ## Functions with no JAX counterpart
 
@@ -88,7 +92,7 @@ To see which functions JAX has caught up on and could be dropped once the floor 
 
 ```pycon
 >>> [k for k, v in REGISTRY.items() if v.status is Status.REDUNDANT_ABOVE_FLOOR]
-['comb']
+['gammaincinv', 'gammainccinv', 'comb']
 
 ```
 

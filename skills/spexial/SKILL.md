@@ -27,6 +27,7 @@ import spexial as sp
 | --- | --- | --- |
 | `comb(N, k)` | `comb` | the `exact=False` variant, via `gammaln` |
 | `gamma(x)` | `gamma` | JAX's value, plus an analytic derivative; complex on jax >= 0.10.2 |
+| `gammaincinv(a, y)`, `gammainccinv(a, y)` | `gammaincinv`, `gammainccinv` | inverse of `jax.scipy.special.gammainc` / `gammaincc` in `x`; gamma quantile and survival inverse; real only; on jax >= 0.12.1 prefer `jax.scipy.special.gammaincinv` / `gammainccinv` |
 | `eval_gegenbauer(n, alpha, x)` | `eval_gegenbauer` | `n` is a static integer |
 | `eval_gegenbauers(n, alpha, x)` | -- | all orders `0..n` at once |
 | `k0(z)`, `k1(z)`, `k2(z)` | `k0`, `k1`, `kn` | modified Bessel, 2nd kind |
@@ -87,6 +88,7 @@ Everything below assumes x64. Full detail, including how each was measured, is a
 | --- | --- | --- |
 | `comb` | `0 <= k <= N`, to `DBL_MAX` | `3.6e-12` |
 | `gamma` | real or complex, `\|x\| < 171` | `4.3e-13` |
+| `gammaincinv`, `gammainccinv` | `a > 0`, `0 <= y <= 1` | `1.3e-12` (float64, worst at `a = 1e-3`; `3e-14` for `0.5 <= a <= 1e3`), `8e-4` (float32, worst at `a = 1e-3`) |
 | `eval_gegenbauer` | `n <= 20`, `alpha > -0.5`, `\|x\| <= 1` | `2.1e-12` rtol; absolute error scales with the recurrence, up to `9e-5` at `n = 20, alpha = 10` |
 | `k0`/`k1`/`k2` | `0 < z < 705.3` (float64; 85.3 in float32, 16.2 in float16) | `2.0e-7` |
 | `k0e`/`k1e`/`k2e` | `z > 0`, no upper limit | `2.0e-7` |

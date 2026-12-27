@@ -16,6 +16,8 @@ from scipy.special import (
     comb as scipy_comb,
     eval_gegenbauer as scipy_eval_gegenbauer,
     gamma as scipy_gamma,
+    gammainccinv as scipy_gammainccinv,
+    gammaincinv as scipy_gammaincinv,
     k0 as scipy_k0,
     k1 as scipy_k1,
     kn as scipy_kn,
@@ -355,6 +357,60 @@ def test_incomplete_beta_against_the_regularized_form(a, b, z):
         rtol=1e-10,
         atol=1e-13,
     )
+
+
+# ---------------------------------------------------------------------------
+# gammaincinv, gammainccinv
+#
+# `log10 a` and `log10` of the small tail are drawn uniformly, so each decade
+# of both is equally likely; `flip` takes the other tail, `1 - tail`, which is
+# what makes `y` close to 1. The root can be below the smallest normal number
+# (small `a` with a small tail), where this returns `0` and SciPy a denormal;
+# those draws are discarded. `1 - 1e-15` is the last `y` worth drawing, since
+# `1 - y` is a multiple of 1.1e-16.
+#
+# Measured worst case against SciPy over 20 000 random draws of each range:
+# 1.7e-13 for a >= 0.5, and 2.9e-13 for 0.01 <= a < 0.5, where SciPy is itself the
+# less accurate of the two in places and the error grows towards a = 0.01 and
+# y = 1 - tiny. The tolerances keep headroom for those corners
+# (see `test_small_a_against_mpmath`, and *Accuracy and domains*).
+
+
+@given(
+    log_a=floats(-0.3, 4.0),
+    log_tail=floats(-300.0, -0.31),
+    flip=st.booleans(),
+)
+@example(log_a=0.0, log_tail=-300.0, flip=False)
+@example(log_a=0.0, log_tail=-300.0, flip=True)
+@example(log_a=4.0, log_tail=-15.0, flip=True)
+def test_gammaincinv_and_gammainccinv(log_a, log_tail, flip):
+    """Both inverses over ``0.5 <= a <= 1e4`` and the whole range of ``y``."""
+    a, tail = 10.0**log_a, 10.0**log_tail
+    y = 1.0 - tail if flip else tail
+    assume(0.0 < y < 1.0)
+    for ours, theirs in (
+        (sp.gammaincinv, scipy_gammaincinv),
+        (sp.gammainccinv, scipy_gammainccinv),
+    ):
+        want = theirs(a, y)
+        assume(want > np.finfo(float).tiny)
+        np.testing.assert_allclose(np.asarray(ours(a, y)), want, rtol=5e-12)
+
+
+@given(log_a=floats(-2.0, -0.3), log_tail=floats(-60.0, -0.31), flip=st.booleans())
+def test_gammaincinv_and_gammainccinv_small_a(log_a, log_tail, flip):
+    """``0.01 <= a < 0.5``, looser: the error grows like ``eps / a`` below 0.1."""
+    a, tail = 10.0**log_a, 10.0**log_tail
+    y = 1.0 - tail if flip else tail
+    assume(0.0 < y < 1.0)
+    for ours, theirs in (
+        (sp.gammaincinv, scipy_gammaincinv),
+        (sp.gammainccinv, scipy_gammainccinv),
+    ):
+        want = theirs(a, y)
+        assume(want > np.finfo(float).tiny)
+        np.testing.assert_allclose(np.asarray(ours(a, y)), want, rtol=1e-9)
 
 
 # ---------------------------------------------------------------------------

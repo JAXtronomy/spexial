@@ -18,6 +18,7 @@ import pytest
 
 import spexial as sp
 from spexial._src.beta import _SERIES, _incomplete_beta_core
+from spexial._src.gammaincinv import _inverse
 from spexial._src.polylog import _li_core
 from spexial._src.spherical_bessel import _band
 from spexial.registry import JAX_FLOOR, REGISTRY, Status, Support
@@ -38,6 +39,8 @@ _JVP_OBJECT = {
     "k1e": sp.k1e,
     "k2e": sp.k2e,
     "gamma": sp.gamma,
+    "gammaincinv": _inverse,
+    "gammainccinv": _inverse,
     "incomplete_beta": _incomplete_beta_core,
     "polylog": _li_core,
     "sech": sp.sech,
@@ -50,7 +53,9 @@ _JVP_OBJECT = {
 # have to sample somewhere they are actually defined: `polylog` and `spence`
 # converge on their series branch only for |z| < 1, and `incomplete_beta`
 # integrates over [0, 1] and is `nan` outside it.
-_UNIT_INTERVAL = frozenset({"polylog", "spence", "incomplete_beta"})
+_UNIT_INTERVAL = frozenset(
+    {"polylog", "spence", "incomplete_beta", "gammaincinv", "gammainccinv"}
+)
 
 _PROBES = {
     "k0": (sp.k0, sp.k0.fun),
@@ -60,6 +65,15 @@ _PROBES = {
     "k1e": (sp.k1e, sp.k1e.fun),
     "k2e": (sp.k2e, sp.k2e.fun),
     "gamma": (sp.gamma, sp.gamma.fun),
+    # Probability `y` is the differentiated argument, at fixed shape `a = 2`.
+    "gammaincinv": (
+        lambda y: sp.gammaincinv(2.0, y),
+        lambda y: _inverse.fun(False, jnp.full_like(y, 2.0), y),  # noqa: FBT003,
+    ),
+    "gammainccinv": (
+        lambda y: sp.gammainccinv(2.0, y),
+        lambda y: _inverse.fun(True, jnp.full_like(y, 2.0), y),  # noqa: FBT003,
+    ),
     # Three arguments, only the last of which is differentiated here; `a` and
     # `b` are bound so the shared probe below can call it with one array.
     "incomplete_beta": (
@@ -172,6 +186,9 @@ def test_jax_autodiff_claim_is_true(name):
     call = {
         "zeta": lambda a: fn(a, 1.0),
         "comb": lambda a: fn(a, 2.0),
+        # `y` is a probability, so scale the shared probe point into (0, 1).
+        "gammaincinv": lambda a: fn(2.0, a / 5.0),
+        "gammainccinv": lambda a: fn(2.0, a / 5.0),
         # Four arguments, and `n`/`m` must be *arrays* of the same length as
         # `theta`: upstream pairs them positionally rather than broadcasting,
         # which is the defect `spexial.sph_harm_y` exists to avoid. Probing it

@@ -27,7 +27,7 @@ Every function carries a `Status` in the [coverage registry](../reference/covera
 ```pycon
 >>> from spexial.registry import REGISTRY, Status
 >>> [k for k, v in REGISTRY.items() if v.status is Status.REDUNDANT_ABOVE_FLOOR]
-['comb']
+['gammaincinv', 'gammainccinv', 'comb']
 
 ```
 

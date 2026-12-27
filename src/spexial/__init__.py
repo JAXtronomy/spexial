@@ -46,6 +46,8 @@ __all__ = [
     "eval_gegenbauer",
     "eval_gegenbauers",
     "gamma",
+    "gammainccinv",
+    "gammaincinv",
     "incomplete_beta",
     "k0",
     "k0e",
@@ -72,6 +74,7 @@ with _install_import_hook("spexial"):
     from ._src.beta import incomplete_beta
     from ._src.comb import comb
     from ._src.gamma import gamma
+    from ._src.gammaincinv import gammainccinv, gammaincinv
     from ._src.gegenbauer import eval_gegenbauer, eval_gegenbauers
     from ._src.kn import k0, k0e, k1, k1e, k2, k2e
     from ._src.polylog import polylog
