@@ -184,7 +184,8 @@ def test_jax_autodiff_claim_is_true(name):
         )
     fn = getattr(jss, row.jax_name)
     call = {
-        "zeta": lambda a: fn(a, 1.0),
+        # A weak `q` with a weak `a` makes jax 0.12.2's derivative rule raise.
+        "zeta": lambda a: fn(a, jnp.asarray(1.0, a.dtype)),
         "comb": lambda a: fn(a, 2.0),
         # `y` is a probability, so scale the shared probe point into (0, 1).
         "gammaincinv": lambda a: fn(2.0, a / 5.0),

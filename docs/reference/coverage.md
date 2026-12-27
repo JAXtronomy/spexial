@@ -161,7 +161,7 @@ It is also the roadmap. A function upstream covers everywhere `spexial` supports
     Gradient cost vs jax.scipy.special.spence: speed 0.2x (5.0x better), memory 0.026x (38.5x better).
 
 `zeta`
-:   `jax.scipy.special.zeta` is the Hurwitz form and returns `nan` for negative arguments; `spexial` adds the negative integers via the functional equation. scipy raises `NotImplementedError` for the Riemann form on JAX arrays. No closed form for zeta', so no custom JVP.
+:   `jax.scipy.special.zeta` is the Hurwitz form and returns `nan` for negative arguments; `spexial` adds the negative integers via the functional equation. scipy raises `NotImplementedError` for the Riemann form on JAX arrays. jax 0.12.2's derivative rule raises a `TypeError` when both arguments are weakly typed scalars, so `spexial` passes `q = 1` strongly typed. No closed form for zeta', so no custom JVP.
 
     Gradient cost vs jax.scipy.special.zeta, n > 1 only: speed 1.08x (1.1x worse), memory --.
 
