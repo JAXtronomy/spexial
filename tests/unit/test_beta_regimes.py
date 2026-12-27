@@ -1312,6 +1312,28 @@ def test_mixed_derivative_with_a_parameter_first(argnum, a, b, z):
         np.testing.assert_allclose(got, expect, rtol=rtol)
 
 
+@pytest.mark.parametrize("argnum", [0, 1])
+@pytest.mark.parametrize(
+    ("a", "b", "z"), [(0.5, 2.0, 1e-250), (0.5, -100.0, 1e-260), (2.0, 12.0, 1e-110)]
+)
+def test_mixed_derivative_with_z_first_at_tiny_z(argnum, a, b, z):
+    """``z`` then ``a`` or ``b`` in both outer modes, at tiny ``z``.
+
+    For ``a < 1`` the derivative of ``z^(a-1)`` in ``z``, ``(a-1) z^(a-2)``,
+    overflows here; multiplied by ``z``'s zero tangent in a forward-mode outer
+    pass, ``z`` then ``a`` was ``nan``. The ``b`` rows and the ``a = 2`` row were
+    already exact and guard the other routes.
+    """
+    with mp.workdps(50):
+        a_, b_, z_ = mp.mpf(a), mp.mpf(b), mp.mpf(z)
+        log = mp.log(z_) if argnum == 0 else mp.log1p(-z_)
+        expect = float(log * z_ ** (a_ - 1) * (1 - z_) ** (b_ - 1))
+    args = (jnp.asarray(a), jnp.asarray(b), jnp.asarray(z))
+    for outer in (jax.jacfwd, jax.jacrev):
+        got = float(outer(jax.grad(sp.incomplete_beta, 2), argnum)(*args))
+        np.testing.assert_allclose(got, expect, rtol=1e-13)
+
+
 def test_traced_gradient_keeps_one_carry_per_step():
     """Reverse mode over the scans keeps the carry per step, not every intermediate.
 

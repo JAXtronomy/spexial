@@ -103,6 +103,24 @@ def test_agrees_with_z_alone_where_z_holds_the_digits(a, b):
     )
 
 
+def test_log_one_minus_z_below_one_half_avoids_log1p():
+    """Below z = 1/2, ``log(1 - z)`` comes from `_log1m` of ``z``, as without it.
+
+    XLA's ``log1p(-z)`` loses digits for ``z`` from about 0.3 to 0.42, and ``b``
+    multiplies them: the value at ``(1, -500)`` and the ``z``-derivative at
+    ``(3, 1000)`` would be off by over ``1e-12``.
+    """
+    z = jnp.linspace(0.31, 0.41, 11)
+    np.testing.assert_allclose(
+        sp.incomplete_beta(1.0, -500.0, z, one_minus_z=1.0 - z),
+        sp.incomplete_beta(1.0, -500.0, z),
+        rtol=TOL_AGREE,
+    )
+    with_w = jax.grad(lambda z: sp.incomplete_beta(3.0, 1000.0, z, one_minus_z=1 - z))
+    alone = jax.grad(lambda z: sp.incomplete_beta(3.0, 1000.0, z))
+    np.testing.assert_allclose(jax.vmap(with_w)(z), jax.vmap(alone)(z), rtol=TOL_AGREE)
+
+
 @pytest.mark.parametrize(("a", "b"), CASES)
 @pytest.mark.parametrize("traced", [False, True])
 def test_x_derivative_matches_the_integrand(a, b, traced):
@@ -243,6 +261,80 @@ def test_x_derivative_at_the_endpoint(w):
     """
     d_w = jax.grad(lambda w: sp.incomplete_beta(2.0, 1.0, 1 - w, one_minus_z=w))
     assert d_w(jnp.asarray(w)) == -1.0
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "w"),
+    [(2.0, 0.49, 1e-30), (2.0, 0.49, 1e-89), (0.5, 0.45, 1e-60), (20.0, 0.09, 1e-150)],
+)
+@pytest.mark.parametrize("mode", [jax.grad, jax.jacfwd])
+def test_b_then_w_derivative_at_tiny_w(a, b, w, mode):
+    """``d/dw dB/db = -w^(b-1) (1-w)^(a-1) ln w``, however small ``w`` is.
+
+    For ``0 < b + m < 1/2`` the series' step with ``|b + m|`` small has its
+    own form; as ``delta expm1(y) / y`` its ``w``-derivative cancelled,
+    which ``1 - z`` from ``z`` kept above ``eps`` but ``one_minus_z`` does
+    not: at ``(2, 0.49, 1e-30)`` it was off by ``1e-4``.
+    """
+    f = lambda b, w: sp.incomplete_beta(a, b, 1 - w, one_minus_z=w)
+    got = mode(mode(f, argnums=0), argnums=1)(b, jnp.asarray(w))
+    with mp.workdps(40):
+        wm = mp.mpf(w)
+        expect = -(wm ** (b - 1)) * (1 - wm) ** (a - 1) * mp.log(wm)
+    np.testing.assert_allclose(float(got), float(expect), rtol=TOL_VALUE)
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "w"), [(2.0, 0.3, 1e-200), (20.0, -0.2, 1e-238), (1.0, -0.3, 1e-200)]
+)
+@pytest.mark.parametrize("outer", [jax.grad, jax.jacfwd])
+def test_w_then_b_derivative_at_tiny_w(a, b, w, outer):
+    """``one_minus_z`` then ``b``, where ``(b - 1) w^(b-2)`` overflows.
+
+    The power's derivative in its base is ``inf`` there, and a forward-mode
+    outer pass multiplied it by the base's zero tangent: ``nan``.
+    """
+    f = lambda b, w: sp.incomplete_beta(a, b, 1 - w, one_minus_z=w)
+    got = outer(jax.grad(f, argnums=1), argnums=0)(b, jnp.asarray(w))
+    with mp.workdps(40):
+        wm = mp.mpf(w)
+        expect = -(wm ** (b - 1)) * (1 - wm) ** (a - 1) * mp.log(wm)
+    np.testing.assert_allclose(float(got), float(expect), rtol=TOL_VALUE)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [(2.0, 0.3), (2.0, -0.3), (0.5, 0.45), (8.0, 0.05), (20.0, 0.09), (50.0, -0.3)],
+)
+@pytest.mark.parametrize(
+    ("dtype", "k_max", "rtol"),
+    [(jnp.float64, 15, TOL_VALUE), (jnp.float32, 6.5, TOL_F32)],
+)
+def test_z_alone_through_the_near_pole_step(a, b, dtype, k_max, rtol):
+    """Without ``one_minus_z``, the value and first derivatives near ``z = 1``.
+
+    At ``z = 1 - 10^-k`` these cases take the near-pole step's form for
+    ``|s delta| > 1/2``, which ``z`` alone reaches too.
+    """
+    z = jnp.asarray(1 - 10.0 ** -np.linspace(1, k_max, 5), dtype)
+    a_, b_ = jnp.asarray(a, dtype), jnp.asarray(b, dtype)
+    got = jax.vmap(jax.value_and_grad(sp.incomplete_beta, (0, 1, 2)), (None, None, 0))(
+        a_, b_, z
+    )
+    got = np.stack([got[0], *got[1]])
+    with mp.workdps(40):
+        expect = np.array(
+            [
+                [
+                    float(mp.betainc(a, b, 0, zi)),
+                    float(mp.diff(lambda t, zi=zi: mp.betainc(t, b, 0, zi), a)),
+                    float(mp.diff(lambda t, zi=zi: mp.betainc(a, t, 0, zi), b)),
+                    float(zi ** (a - 1) * (1 - zi) ** (b - 1)),
+                ]
+                for zi in map(mp.mpf, np.asarray(z, float))
+            ]
+        ).T
+    np.testing.assert_allclose(got, expect, rtol=rtol)
 
 
 def test_float16_subnormal_is_not_the_endpoint():

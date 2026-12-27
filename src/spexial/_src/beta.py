@@ -225,6 +225,10 @@ def _expand_from(
     which cancels for no :math:`s` and in no dtype; `_expm1_over` is a
     polynomial near 0, so every :math:`b`-derivative is exact at :math:`s = 0`,
     which integer slopes do hit (e.g. :math:`\gamma = 2` in Zhao's Eq. 7).
+    Past :math:`|s\Delta| = 1/2` it is :math:`-w_0^s \operatorname{expm1}(-s\Delta)/s`
+    instead: the product form's :math:`w`-derivative is a difference of two terms
+    that cancel to :math:`w^{s-1}` as :math:`w \to 0`, which a mixed
+    :math:`b`-then-:math:`w` derivative inherits.
 
     The sum is carried divided by a scale and multiplied back at the end. For
     `_large_z` (:math:`-5 \le b \le 10`, :math:`w_0 = 1/2`, in float32 or
@@ -328,12 +332,21 @@ def _expand_parts(
     )
     # The skipped step, relative to w0^b: with y = -s delta and c_m its
     # coefficient times w0^m, (w0^s - w^s) / s / w0^b = c_m (1 - e^y) / s
-    # = c_m delta expm1(y) / y, which cancels for no s. At w = 0 there is
-    # nothing to cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar
-    # (s <= 0 at w = 0 is the pole, which the callers handle; `s` is guarded
-    # only to keep `nan` out of the mask).
-    # The scale there is w0^b, since w^b = 0.
-    near = w0_factor * near_c * delta * _expm1_over(-near_s * delta)
+    # = c_m delta expm1(y) / y for |y| < 1/2, and c_m (-expm1(y)) / s past it,
+    # where the first form's w-derivative cancels two terms of size
+    # 1 / (w |y|) down to e^y / w (a mixed b-then-w derivative lost up to
+    # (w0 / w)^s eps / (s delta) relative). At w = 0 there is nothing to
+    # cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar (s <= 0 at
+    # w = 0 is the pole, which the callers handle; `s` is guarded only to keep
+    # `nan` out of the mask). The scale there is w0^b, since w^b = 0.
+    y = -near_s * delta
+    small_y = jnp.abs(y) < 0.5
+    skipped = jnp.where(
+        small_y,
+        delta * _expm1_over(jnp.where(small_y, y, 0.0)),
+        -_expm1(jnp.where(small_y, -1.0, y)) / jnp.where(small_y, 1.0, near_s),
+    )
+    near = w0_factor * near_c * skipped
     # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows
     # this quotient's derivative, and the `where` turns its zero cotangent into
     # `0 * inf = nan` in the b-gradient.
@@ -1295,10 +1308,10 @@ def _pow(x: AnyArrayLike, y: ScalarLike, /) -> AnyArray:
     return jnp.asarray(x) ** y
 
 
-@_pow.defjvp
+@ft.partial(_pow.defjvp, symbolic_zeros=True)
 def _pow_jvp(
     primals: tuple[AnyArrayLike, ScalarLike],
-    tangents: tuple[AnyArrayLike, ScalarLike],
+    tangents: tuple[AnyArrayLike | SymbolicZero, ScalarLike | SymbolicZero],
     /,
 ) -> tuple[AnyArray, AnyArray]:
     x, y = primals
@@ -1313,7 +1326,14 @@ def _pow_jvp(
     # d/dy x^y = log(x) x^y, which is 0 at x = 0 for y > 0; `log` of a safe
     # value there, as JAX does.
     dy = jnp.log(jnp.where(x == 0, 1.0, x)) * out
-    return out, dx * x_dot + dy * y_dot
+    # A zero tangent drops its term: dx overflows at tiny x (y x^(y-1)) where
+    # only y is differentiated, and inf * 0 would be nan.
+    out_dot = jnp.zeros_like(out)
+    if not isinstance(x_dot, SymbolicZero):
+        out_dot = out_dot + dx * x_dot
+    if not isinstance(y_dot, SymbolicZero):
+        out_dot = out_dot + dy * y_dot
+    return out, out_dot
 
 
 @ft.partial(_incomplete_beta_core.defjvp, symbolic_zeros=True)
