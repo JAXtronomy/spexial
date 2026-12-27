@@ -34,9 +34,11 @@ CASES = [
 # At x = 1.42, 1 - z is near 0.42, where XLA's log1p loses digits (see `_log1m`).
 XS = [0.3, 1.42, 3.0, 1e4, 1e8, 1e14]
 
-# The worst cases measured stay within half of each tolerance.
-TOL_VALUE = 5e-14
-TOL_DX = 2e-14
+# Each tolerance is over twice the route's own worst error near the test
+# points, the part another libm or XLA version can move; the inputs round the
+# same everywhere. At (150, 0.5) one ulp of ``ln z`` costs ``a |ln z| eps``.
+TOL_VALUE = 1e-13
+TOL_DX = 4e-14
 TOL_AGREE = 1e-13
 TOL_F32 = 5e-5
 
@@ -220,11 +222,11 @@ def test_pole_only_at_one_minus_z_eq_0(a, b):
 def test_subnormal_one_minus_z_is_the_endpoint(w, dtype, b):
     """A subnormal ``one_minus_z`` gives the ``z = 1`` value, eager or jitted.
 
-    Jitted, the traced ``a`` and ``b`` compile another graph, which can differ
-    from the eager one by an ulp.
-
     XLA flushes it to 0 at run time but not when it folds a constant ``w``
     closed over by `jit`, which gave a finite wrong value or ``nan``.
+
+    Jitted, the traced ``a`` and ``b`` compile another graph, which can differ
+    from the eager one by an ulp.
     """
     w, one = jnp.asarray(w, dtype), jnp.asarray(1.0, dtype)
     expect = sp.incomplete_beta(2.0, b, one, one_minus_z=jnp.zeros((), dtype))
