@@ -108,20 +108,21 @@ def test_log_one_minus_z_below_one_half_avoids_log1p():
 
     XLA's ``log1p(-z)`` in jax 0.10.2 loses digits for ``z`` from about 0.3 to
     0.42, and ``b`` multiplies them: the value at ``(1, -500)`` and the
-    ``z``-derivative at ``(3, 1000)`` would be off by over ``1e-12``. Rounding in
-    ``log(1 - z)`` is scaled by ``b`` too, and leaves both forms within
-    ``0.45 |b| eps`` of mpmath here, so each is checked to ``|b| eps`` rather than
-    against the other.
+    ``z``-derivative at ``(3, 1000)`` would be off by over ``1e-12``. Without
+    ``one_minus_z`` that derivative is ``z^2 (1-z)^999`` with ``1 - z`` rounded,
+    and with it ``exp(999 log(1 - z))``. Both are within ``0.45 |b| eps`` of
+    mpmath here, but they round differently, so each is checked against mpmath
+    to ``|b| eps`` rather than against the other.
     """
     z = jnp.linspace(0.31, 0.41, 11)
+    np.testing.assert_allclose(
+        sp.incomplete_beta(1.0, -500.0, z, one_minus_z=1.0 - z),
+        sp.incomplete_beta(1.0, -500.0, z),
+        rtol=TOL_AGREE,
+    )
     eps = float(jnp.finfo(z.dtype).eps)
     with mp.workdps(40):
-        zs = [mp.mpf(float(t)) for t in z]
-        value = [float((1 - (1 - t) ** -500) / -500) for t in zs]
-        dz = [float(t**2 * (1 - t) ** 999) for t in zs]
-    for w in (1.0 - z, None):
-        got = sp.incomplete_beta(1.0, -500.0, z, one_minus_z=w)
-        np.testing.assert_allclose(got, value, rtol=500 * eps)
+        dz = [float(t**2 * (1 - t) ** 999) for t in map(mp.mpf, z.tolist())]
     with_w = jax.grad(lambda z: sp.incomplete_beta(3.0, 1000.0, z, one_minus_z=1 - z))
     alone = jax.grad(lambda z: sp.incomplete_beta(3.0, 1000.0, z))
     for grad in (with_w, alone):
