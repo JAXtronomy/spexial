@@ -1411,11 +1411,11 @@ def _integrand(
 ) -> AnyArray:
     """``z^(a-1) (1-z)^(b-1)``, the z-derivative of ``B(a, b, z)``.
 
-    Concrete exponents keep the plain product of powers where it is safe. For a
-    traced ``a`` or ``b``, and where it is not, the two factors are formed apart
-    while each is in the float range (``z^(a-1)`` by `_pow`, ``(1-z)^(b-1)`` by
-    `_pow` above ``z = 1/2`` where ``1 - z`` is exact, by the exponential of
-    `_log1m` below it), and as one exponential,
+    Concrete exponents without ``w`` keep the plain product of powers where it
+    is safe. For a traced ``a`` or ``b``, a given ``w``, and where it is not, the
+    two factors are formed apart while each is in the float range (``z^(a-1)``
+    by `_pow`, ``(1-z)^(b-1)`` by `_pow` above ``z = 1/2`` where ``1 - z`` is
+    exact, by the exponential of `_log1m` below it), and as one exponential,
     ``exp((a-1) log z + (b-1) log(1-z))``, where one factor is out of it:
     formed apart, one factor underflowed and the other overflowed at large ``a``
     and very negative ``b``, and their product was ``0 * inf = nan`` where the
@@ -1434,10 +1434,10 @@ def _integrand(
     the rounding of ``z`` times ``a - 1``.
     """
     z = jnp.asarray(z)
-    # Concrete a and b keep the plain product of powers where it is safe, as
-    # its constant exponents XLA simplifies (to z * rsqrt(1 - z) at (2, 1.5)):
-    # the exponential costs several times the flops of that z-gradient. Safe
-    # means either
+    # Concrete a and b without w keep the plain product of powers where it is
+    # safe, as its constant exponents XLA simplifies (to z * rsqrt(1 - z) at
+    # (2, 1.5)): the exponential costs several times the flops of that
+    # z-gradient. Safe means either
     # exponents of one sign -- both factors <= 1, or both >= 1, so a factor
     # leaves the float range only where the product does too -- or exponents
     # too small for a factor to leave it where the other differs from 1: the
