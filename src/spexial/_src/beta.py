@@ -155,7 +155,7 @@ def _small_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     return z**a * total  # type: ignore[no-any-return]
 
 
-def _large_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
+def _large_z(a: ScalarLike, b: ScalarLike, w: AnyArray, /) -> AnyArray:
     r"""$B(a, b, z)$ for $z > 1/2$, by reflecting about $t = 1/2$.
 
     Substituting $t = 1-u$ and splitting the range at $u = 1/2$,
@@ -186,8 +186,9 @@ def _large_z(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
 
     The terms are summed by `_expand_from`, which also handles the one term with
     $b + m$ near zero, where the direct form cancels.
+
+    Takes $w$ rather than $z$, so that a caller's own $1 - z$ goes straight in.
     """
-    w = 1.0 - z
     # `_small_z(a, b, 1/2)` below looks like a scalar being recomputed per
     # point. With a traced `a` and `b` computing it once and broadcasting is
     # no faster; with concrete ones it reads less memory, but a scalar built
@@ -224,6 +225,10 @@ def _expand_from(
     which cancels for no :math:`s` and in no dtype; `_expm1_over` is a
     polynomial near 0, so every :math:`b`-derivative is exact at :math:`s = 0`,
     which integer slopes do hit (e.g. :math:`\gamma = 2` in Zhao's Eq. 7).
+    Past :math:`|s\Delta| = 1/2` it is :math:`-w_0^s \operatorname{expm1}(-s\Delta)/s`
+    instead: the product form's :math:`w`-derivative is a difference of two terms
+    that cancel to :math:`w^{s-1}` as :math:`w \to 0`, which a mixed
+    :math:`b`-then-:math:`w` derivative inherits.
 
     The sum is carried divided by a scale and multiplied back at the end. For
     `_large_z` (:math:`-5 \le b \le 10`, :math:`w_0 = 1/2`, in float32 or
@@ -327,12 +332,21 @@ def _expand_parts(
     )
     # The skipped step, relative to w0^b: with y = -s delta and c_m its
     # coefficient times w0^m, (w0^s - w^s) / s / w0^b = c_m (1 - e^y) / s
-    # = c_m delta expm1(y) / y, which cancels for no s. At w = 0 there is
-    # nothing to cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar
-    # (s <= 0 at w = 0 is the pole, which the callers handle; `s` is guarded
-    # only to keep `nan` out of the mask).
-    # The scale there is w0^b, since w^b = 0.
-    near = w0_factor * near_c * delta * _expm1_over(-near_s * delta)
+    # = c_m delta expm1(y) / y for |y| < 1/2, and c_m (-expm1(y)) / s past it,
+    # where the first form's w-derivative cancels two terms of size
+    # 1 / (w |y|) down to e^y / w (a mixed b-then-w derivative lost up to
+    # (w0 / w)^s eps / (s delta) relative). At w = 0 there is nothing to
+    # cancel -- w^s = 0 for s > 0 -- so it is c_m / s, a scalar (s <= 0 at
+    # w = 0 is the pole, which the callers handle; `s` is guarded only to keep
+    # `nan` out of the mask). The scale there is w0^b, since w^b = 0.
+    y = -near_s * delta
+    small_y = jnp.abs(y) < 0.5
+    skipped = jnp.where(
+        small_y,
+        delta * _expm1_over(jnp.where(small_y, y, 0.0)),
+        -_expm1(jnp.where(small_y, -1.0, y)) / jnp.where(small_y, 1.0, near_s),
+    )
+    near = w0_factor * near_c * skipped
     # Divided only where used: elsewhere a tiny `s` (|b| < 1.5e-154) overflows
     # this quotient's derivative, and the `where` turns its zero cotangent into
     # `0 * inf = nan` in the b-gradient.
@@ -439,7 +453,9 @@ def _complete_beta(a: ScalarLike, b: ScalarLike, /) -> AnyArray:
     return log_front + jnp.log(h[0] / a + h[1] / b)  # type: ignore[no-any-return]
 
 
-def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
+def _large_b(
+    a: ScalarLike, b: ScalarLike, z: AnyArray, w: AnyArray | None, /
+) -> AnyArray:
     r"""$B(a, b, z)$ for $b > 0$, by the continued fraction and reflection.
 
     Below the switch point :math:`x_0 = (a+1)/(a+b+2)` the fraction converges
@@ -457,8 +473,9 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     Each term is :math:`\exp(\log(\text{front}) + \log(h / p))`, with
     :math:`p` the fraction's first parameter: the front factor
     :math:`z^a (1-z)^b` is the same either way round and is formed from ``z``
-    by `_log1m`, never from a rounded ``1 - z`` scaled by ``b``, nor from XLA's
-    ``log1p`` where it is inaccurate; and the fraction is folded
+    by `_log1m` (or from the caller's ``w`` by `_logs`), never from a rounded
+    ``1 - z`` scaled by ``b``, nor from XLA's ``log1p`` where it is
+    inaccurate; and the fraction is folded
     into the exponent, so a front factor below the smallest normal number does
     not flush to zero while the term itself is representable.
     """
@@ -471,17 +488,19 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # endpoint takes, where that fraction converges: a fixed 1/2 ran the direct
     # fraction far above x0 at large b, where it went negative (-27.9 at
     # (2, 1000)), and its `log` made the masked gradients `nan`.
-    endpoint = (z == 0) | (z == 1)
+    endpoint = (z == 0) | _is_one(z, w)
     # Constant: a derivative through `x0` makes `-a/z^2 * 0` a nan at tiny z
     # under a reverse-mode outer pass.
     fill = jax.lax.stop_gradient(jnp.where(z == 0, 0.5 * x0, 0.5 * (1.0 + x0)))
     zs = jnp.where(endpoint, fill, z)
-    log_front = a * jnp.log(zs) + b * _log1m(zs)
+    ws = 1.0 - zs if w is None else jnp.where(endpoint, 1.0 - fill, w)
+    log_z, log_w = _logs(zs, None if w is None else ws)
+    log_front = a * log_z + b * log_w
     # In z's dtype: a weak float64 per-lane array would run the whole recurrence
     # in float64 for a float32 z under x64.
     first = jnp.where(swap, b, a).astype(z.dtype)
     second = jnp.where(swap, a, b).astype(z.dtype)
-    h = _continued_fraction(first, second, jnp.where(swap, 1.0 - zs, zs))
+    h = _continued_fraction(first, second, jnp.where(swap, ws, zs))
     log_term = log_front + jnp.log(h / first)
     term = jnp.where(endpoint, 0.0, jnp.exp(log_term))
     # B(a, b) - term, as B(a, b) (1 - term / B(a, b)) with the ratio from the
@@ -503,21 +522,39 @@ def _large_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     return jnp.where(too_large, jnp.nan, out)  # type: ignore[no-any-return]
 
 
-def _series(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
+def _series(
+    a: ScalarLike, b: ScalarLike, z: AnyArray, w: AnyArray | None, /
+) -> AnyArray:
     """$B(a, b, z)$ by `_small_z` and `_large_z`, switched at $z = 1/2$."""
     # For b <= 0 the integral diverges at z = 1, a genuine pole (GH-67), and is
     # returned as inf directly.
-    pole = (z == 1.0) & (b <= 0)
+    pole = _is_one(z, w) & (b <= 0)
     # Both branches are evaluated, so clamp each one's input to the range where
     # it is well behaved; `where` then discards the unused value. Clamped by
     # `where`, not `minimum`/`maximum`: those split the derivative at a tie,
     # and at exactly z = 1/2 the series' z-derivative came out halved.
     lower = z <= 0.5
+    if w is None:
+        w_up = 1.0 - z
+    else:
+        # A caller's `w` can be small enough for (2w)^b, the first term of
+        # `_large_z`'s sum, to overflow at b < 0, giving `inf - inf` there. The
+        # value is at least about 1.9 (2w)^b, so it is `inf` wherever (2w)^b
+        # is within e^-0.5 of the float maximum: those lanes return `inf`, and
+        # `_large_z` takes a harmless `w`. The margin covers the sum's own
+        # rounding of (2w)^b, which overflowed an ulp before this test did.
+        log_max = math.log(float(jnp.finfo(w.dtype).max))
+        over = jax.lax.stop_gradient(b * jnp.log(2.0 * w)) > log_max - 0.5
+        pole = pole | over
+        w_up = jnp.where(over, 0.5, w)
     value = jnp.where(
         lower,
         _small_z(a, b, jnp.where(lower, z, 0.5)),
-        _large_z(a, b, jnp.where(lower, 0.5, z)),
+        _large_z(a, b, jnp.where(lower, 0.5, w_up)),
     )
+    if w is not None:
+        # Past the float range the tangent is 0, as in `_split_at`.
+        value = jnp.where(jnp.isinf(value), jax.lax.stop_gradient(value), value)
     return jnp.where(pole, jnp.inf, value)  # type: ignore[no-any-return]
 
 
@@ -545,7 +582,9 @@ reflection, takes over.
 """
 
 
-def _large_a(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
+def _large_a(
+    a: ScalarLike, b: ScalarLike, z: AnyArray, w: AnyArray | None, /
+) -> AnyArray:
     r"""$B(a, b, z)$ for large $a$ and $b < $ `_CF_A_B_MIN`, including $b \le 0$.
 
     Split at :math:`s = a/(a+2)`. Below it, the continued fraction directly:
@@ -580,7 +619,7 @@ def _large_a(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # at the size of the value, leaving a visible relative error in d/da near
     # z = 1 (at (21.16, -5, 1 - 1e-12)).
     split = jax.lax.stop_gradient(jnp.asarray(a / (a + 2.0)))
-    return _split_at(a, b, z, split)
+    return _split_at(a, b, z, w, split)
 
 
 _NEG_B_FROM = -5.0
@@ -604,7 +643,9 @@ covers ``a = 0.5, b = -1100`` at rtol 2e-12.
 """
 
 
-def _negative_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
+def _negative_b(
+    a: ScalarLike, b: ScalarLike, z: AnyArray, w: AnyArray | None, /
+) -> AnyArray:
     r"""$B(a, b, z)$ for very negative $b$, by the continued fraction and the tail.
 
     No reflection -- it would need :math:`B(a, b)`, which diverges for
@@ -623,14 +664,23 @@ def _negative_b(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     in `_large_b`, so a huge value that is still representable does not
     overflow on the way. :math:`z = 0` is a genuine zero; :math:`z = 1` the pole.
     """
-    return _split_at(a, b, z, jnp.asarray(0.5), steps=_NEG_B_STEPS)
+    return _split_at(a, b, z, w, jnp.asarray(0.5), steps=_NEG_B_STEPS)
 
 
 def _fraction_parts(
-    a: AnyArrayLike, b: AnyArrayLike, x: AnyArray, /, steps: int
+    a: AnyArrayLike,
+    b: AnyArrayLike,
+    xs: tuple[AnyArray, AnyArray | None],
+    /,
+    steps: int,
 ) -> tuple[AnyArray, AnyArray]:
-    """``B(a, b, x)`` by the continued fraction as ``(log z^a (1-z)^b, h / a)``."""
-    log_front = a * jnp.log(x) + b * _log1m(x)
+    """``B(a, b, x)`` by the continued fraction as ``(log x^a (1-x)^b, h / a)``.
+
+    ``xs`` is ``(x, 1 - x)``, the second ``None`` to form it from ``x``.
+    """
+    x, wx = xs
+    log_x, log_wx = _logs(x, wx)
+    log_front = a * log_x + b * log_wx
     return log_front, _continued_fraction(a, b, x, steps=steps) / a
 
 
@@ -726,6 +776,7 @@ def _split_at(
     a: ScalarLike,
     b: ScalarLike,
     z: AnyArray,
+    w: AnyArray | None,
     split: AnyArray,
     /,
     steps: int = _CF_STEPS,
@@ -757,17 +808,20 @@ def _split_at(
     # two roundings missed by an ulp, which |b| (a+2)/2 then amplified, at
     # large a and very negative b.
     w0 = 1.0 - split
-    pole = (z == 1.0) & (b <= 0)
+    pole = _is_one(z, w) & (b <= 0)
     above = z > split + jnp.minimum(_SPLIT_MARGIN * split, 0.1 * w0)
-    w = jnp.where(above, 1.0 - z, w0)
-    tail = _expand_from(a, b, w, w0, wide_b=True)
+    tail_w = jnp.where(above, 1.0 - z if w is None else w, w0)
+    tail = _expand_from(a, b, tail_w, w0, wide_b=True)
     at_0 = z == 0
     # At z = 0, a point below the split where z^a (1-z)^b cannot overflow
     # (|b| x <= 1/2): at the split itself (1 - s)^b overflowed for very negative
     # b, and its masked `inf` made the gradients `nan`.
     x_at_0 = 0.5 * split / (1.0 + jnp.abs(b))
     xs = jnp.where(at_0, x_at_0, jnp.where(above, split, z))
-    term = _exp_of_log_term(ft.partial(_fraction_parts, steps=steps), a, b, xs)
+    # Below the split at large `a`, z can be close to 1: the caller's `w` keeps
+    # its digits there.
+    wxs = None if w is None else jnp.where(at_0, 1.0 - x_at_0, jnp.where(above, w0, w))
+    term = _exp_of_log_term(ft.partial(_fraction_parts, steps=steps), a, b, (xs, wxs))
     direct = jnp.where(at_0, 0.0, term)
     total = direct + jnp.where(above, tail, 0.0)
     # Past the float range the value is `inf` and its tangent 0, as at the pole.
@@ -818,24 +872,33 @@ def _branch(a: ScalarLike, b: ScalarLike, /) -> int:
 
 @ft.partial(jax.custom_jvp, nondiff_argnums=(3,))
 def _incomplete_beta_core(
-    a: ScalarLike, b: ScalarLike, z: AnyArrayLike, branch: int, /
+    a: ScalarLike,
+    b: ScalarLike,
+    z: AnyArrayLike,
+    branch: int,
+    w: AnyArray | None = None,
+    /,
 ) -> AnyArray:
     r"""$B(a, b, z)$ for a static branch, with its derivative rule.
 
     For $a > 0$, any real $b$, and $z \in [0, 1]$; the arguments are already
-    promoted (`_promote`). The JVP below differentiates ``.fun``, the plain
-    implementation.
+    promoted (`_promote`), and ``w`` is the caller's $1 - z$ or ``None``. The
+    JVP below differentiates ``.fun``, the plain implementation.
     """
     z = jnp.asarray(z)
     if branch == _A_EQ_1:
-        return _a_eq_1(b, z)
-    return (_series, _large_b, _large_a, _negative_b)[branch](a, b, z)  # type: ignore[no-any-return]
+        return _a_eq_1(b, z, w)
+    return (_series, _large_b, _large_a, _negative_b)[branch](a, b, z, w)  # type: ignore[no-any-return]
 
 
 def _half_up(
-    fn: Callable[..., AnyArray], /, *params: ScalarLike, z: AnyArray
+    fn: Callable[..., AnyArray],
+    /,
+    *params: ScalarLike,
+    z: AnyArray,
+    w: AnyArray | None,
 ) -> AnyArray:
-    """``fn(*params, z)``, in float32 and rounded once if ``z`` is half precision.
+    """``fn(*params, z, w)``, in float32 and rounded once if ``z`` is half precision.
 
     Half precision has too few bits for Lentz's recurrence, the series'
     cancellations or the closed form at ``a == 1``, and too little range for
@@ -845,10 +908,11 @@ def _half_up(
     stay weak, which keeps their compiled graph small.
     """
     if jnp.dtype(z.dtype).itemsize >= 4:
-        return fn(*params, z)
+        return fn(*params, z, w)
     f32 = jnp.float32
     up = [p if isinstance(p, float) else jnp.asarray(p, f32) for p in params]
-    return fn(*up, z.astype(f32)).astype(z.dtype)  # type: ignore[no-any-return]
+    w_up = None if w is None else w.astype(f32)
+    return fn(*up, z.astype(f32), w_up).astype(z.dtype)  # type: ignore[no-any-return]
 
 
 _EXPRL_BAND = 0.5
@@ -894,7 +958,36 @@ def _log1m(z: AnyArray, /) -> AnyArray:
     return jnp.where(small, via_log1p, via_log)  # type: ignore[no-any-return]
 
 
-def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
+def _is_one(z: AnyArray, w: AnyArray | None, /) -> AnyArray:
+    """``z == 1``, judged by the caller's ``w = 1 - z`` when there is one.
+
+    With ``w`` given, ``z`` rounds to 1 long before ``w`` reaches 0, and the
+    value there is finite: only ``w == 0`` is the endpoint (`_promote` has
+    flushed a subnormal ``w`` to 0).
+    """
+    return z == 1.0 if w is None else w == 0.0
+
+
+def _logs(z: AnyArray, w: AnyArray | None, /) -> tuple[AnyArray, AnyArray]:
+    r"""``(log z, log(1 - z))``, with ``w`` the caller's ``1 - z`` or ``None``.
+
+    Without ``w``, ``log z`` and `_log1m`. With it, each logarithm comes from
+    whichever of ``z`` and ``w`` is at most 1/2, the one that holds the most
+    digits: ``log z`` is `_log1m` of ``w`` above :math:`z = 1/2`, where
+    ``log`` of ``z`` would carry its rounding, :math:`\epsilon/2`, which ``a``
+    then multiplies; and ``log(1 - z)`` is ``log w`` there. Double `where`, as
+    in `_log1m`, so that neither side sees the other's arguments.
+    """
+    if w is None:
+        return jnp.log(z), _log1m(z)
+    upper = z > 0.5
+    z_low, w_up = jnp.where(upper, 0.5, z), jnp.where(upper, w, 0.5)
+    log_z = jnp.where(upper, _log1m(w_up), jnp.log(z_low))
+    log_w = jnp.where(upper, jnp.log(w_up), _log1m(z_low))
+    return log_z, log_w
+
+
+def _a_eq_1(b: ScalarLike, z: AnyArrayLike, w: AnyArray | None, /) -> AnyArray:
     r"""$B(1, b, z)$, in closed form.
 
     .. math::
@@ -922,8 +1015,9 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     # not for z > 1, where `log(1 - z)` is `nan` and must stay so -- and by a
     # double `where`, so that neither `0 * -inf` (at b = 0) nor the derivative
     # of a clamp at `-inf` reaches a value or a cotangent.
-    at_1 = z == 1.0
-    L = jnp.where(at_1, float(jnp.finfo(z.dtype).min), _log1m(jnp.where(at_1, 0.0, z)))
+    at_1 = _is_one(z, w)
+    _, log_w = _logs(jnp.where(at_1, 0.0, z), w)
+    L = jnp.where(at_1, float(jnp.finfo(z.dtype).min), log_w)
     x = b * L
     near = jnp.abs(x) < _EXPRL_BAND
     # `|x| >= 1/2` implies `b != 0`, so these placeholders only keep the
@@ -970,7 +1064,14 @@ def _a_eq_1(b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     return jnp.where(jnp.isinf(b), infinite_b, out)  # type: ignore[no-any-return]
 
 
-def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
+def incomplete_beta(
+    a: ScalarLike,
+    b: ScalarLike,
+    z: AnyArrayLike,
+    /,
+    *,
+    one_minus_z: AnyArrayLike | None = None,
+) -> AnyArray:
     r"""Unregularized incomplete beta function :math:`B(a, b, z)`.
 
     .. math::
@@ -996,11 +1097,24 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
         which is the reason this function exists. Scalar.
     z
         Upper limit of integration, in :math:`[0, 1]`. Any shape.
+    one_minus_z
+        Optional :math:`1 - z`, computed by the caller to full precision. Near
+        :math:`z = 1`, ``1 - z`` formed from a rounded ``z`` keeps only the
+        digits ``z`` can hold -- for :math:`z = x/(1+x)` at :math:`x = 10^8`,
+        half of them -- and for :math:`b \le 0`, where the value grows like
+        :math:`(1-z)^b` (or :math:`-\ln(1-z)`), the value keeps no more. It is
+        used in place of ``1 - z`` above :math:`z = 1/2` and as the argument of
+        the reflected continued fraction; elsewhere ``z`` holds the digits and
+        is used. A ``one_minus_z`` subnormal in the dtype it is evaluated in
+        (float32 for half precision) counts as 0, the endpoint.
+        Broadcast with ``z``. The :math:`z`-derivative takes the tangent of
+        ``z`` below :math:`z = 1/2` and minus that of ``one_minus_z`` above, so
+        differentiate the two together.
 
     Returns
     -------
     Array
-        Shaped like ``z``.
+        Shaped like ``z``, broadcast with ``one_minus_z`` if given.
 
     See Also
     --------
@@ -1071,6 +1185,20 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
     >>> round(float(sp.incomplete_beta(1.0, 0.0, jnp.asarray(0.5))), 8)
     0.69314718
 
+    Near :math:`z = 1`, pass ``one_minus_z`` as well. At :math:`z = x/(1+x)`,
+    :math:`B(2, -1, z) = x - \ln(1+x)`, which is 99999999999967.76 at
+    :math:`x = 10^{14}`:
+
+    >>> x = 1e14
+    >>> z, w = x / (1 + x), 1 / (1 + x)
+    >>> round(float(sp.incomplete_beta(2.0, -1.0, z, one_minus_z=w)), 1)
+    99999999999967.8
+
+    From ``z`` alone it is 0.08% high, the rounding of ``z`` amplified:
+
+    >>> round(float(sp.incomplete_beta(2.0, -1.0, z)) / 1e14, 4)
+    1.0008
+
     """
     if np.ndim(a) != 0 or np.ndim(b) != 0:
         # The branch dispatch cannot broadcast `a` or `b` (it raises inside its
@@ -1081,17 +1209,23 @@ def incomplete_beta(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArra
         )
         raise TypeError(msg)
     branch = _branch(a, b)
-    a, b, z = _promote(a, b, z)
+    a, b, z, w = _promote(a, b, z, one_minus_z)
     if branch == _A_EQ_1 and not isinstance(a, float) and not a.weak_type:
         z = z.astype(z.dtype)  # a strong `a` makes the result strong, as elsewhere
     if branch == _EITHER:
-        return _half_up(_dispatch, a, b, z=z)
+        return _half_up(_dispatch, a, b, z=z, w=w)
     return _half_up(
-        lambda aa, bb, zz: _incomplete_beta_core(aa, bb, zz, branch), a, b, z=z
+        lambda aa, bb, zz, ww: _incomplete_beta_core(aa, bb, zz, branch, ww),
+        a,
+        b,
+        z=z,
+        w=w,
     )
 
 
-def _dispatch(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
+def _dispatch(
+    a: ScalarLike, b: ScalarLike, z: AnyArray, w: AnyArray | None, /
+) -> AnyArray:
     """Pick the branch at run time, for a traced ``a`` or ``b``.
 
     The `switch` sits outside the custom JVP, each branch its own static
@@ -1104,18 +1238,19 @@ def _dispatch(a: ScalarLike, b: ScalarLike, z: AnyArray, /) -> AnyArray:
     # every lane; the batched `switch` selects each lane's cotangent after the
     # branches' transposes, so an unselected branch's `nan` does not reach the
     # gradients (`test_vmap_over_b_across_the_switch_has_finite_gradients`).
-    branches = [ft.partial(_incomplete_beta_core, a, b, z, k) for k in range(4)]
+    branches = [ft.partial(_incomplete_beta_core, a, b, z, k, w) for k in range(4)]
     return jax.lax.switch(index, branches)  # type: ignore[no-any-return]
 
 
 def _promote(
-    a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /
-) -> tuple[ScalarLike, ScalarLike, AnyArray]:
-    """Make ``a``, ``b`` and ``z`` floating, and the strong ones of one dtype.
+    a: ScalarLike, b: ScalarLike, z: AnyArrayLike, w: AnyArrayLike | None, /
+) -> tuple[ScalarLike, ScalarLike, AnyArray, AnyArray | None]:
+    """Make ``a``, ``b``, ``z`` and ``w`` floating, and the strong ones of one dtype.
 
     Integer ``z`` becomes float (otherwise it carries its dtype into the
     continued fraction's switch point and truncates it to zero), then takes
-    ``result_type(a, b, z)`` (GH-66). Integer ``a`` and ``b`` become float too
+    ``result_type(a, b, z)`` (GH-66), or ``result_type(a, b, z, w)`` with
+    ``w``. Integer ``a`` and ``b`` become float too
     -- an integer seeding a `scan` carry that a float then updates is a type
     error, and an integer primal has a ``float0`` tangent the custom JVP
     cannot build -- and a *strong* ``a`` or ``b`` of another dtype is cast to
@@ -1124,13 +1259,27 @@ def _promote(
     carry's type, and casting them down to a float32 ``z`` would compute the
     parameter-only quantities (the switch point, the complete beta function)
     in float32 for nothing, at ``b * eps`` cost.
+
+    ``w``, the caller's ``1 - z`` if given, promotes as ``z + w`` would with
+    ``z`` already floating (an integer ``0`` keeps a float32 ``z``, and an
+    integer ``z`` has become the default float) and is broadcast with ``z``.
     """
     z = jnp.asarray(z)
     if not jnp.issubdtype(z.dtype, jnp.inexact):
         z = z.astype(jnp.result_type(float))  # the default float, x64 or not
-    dtype = jnp.result_type(a, b, z)
+    w = None if w is None else jnp.asarray(w) + jnp.zeros_like(z, shape=())
+    dtype = jnp.result_type(a, b, z, *([] if w is None else [w]))
     if dtype != z.dtype:
         z = z.astype(dtype)
+    if w is not None:
+        z, w = jnp.broadcast_arrays(z, w if w.dtype == dtype else w.astype(dtype))
+        # XLA on CPU flushes a subnormal `w` to 0, but not where it folds a
+        # constant `w` under `jit`, where that gave a finite wrong value; this
+        # flushes it in both, so a subnormal `w` is the endpoint z = 1. The
+        # value is 0 but the tangent is kept, and half precision is evaluated
+        # in float32, so only a float32 subnormal counts.
+        tiny = jnp.finfo(jnp.promote_types(dtype, jnp.float32)).tiny
+        w = jnp.where(jnp.abs(w) < tiny, w - jax.lax.stop_gradient(w), w)
 
     def match(p: ScalarLike, /) -> ScalarLike:
         if isinstance(p, int | float):
@@ -1140,7 +1289,7 @@ def _promote(
             return p
         return p.astype(dtype)
 
-    return match(a), match(b), z
+    return match(a), match(b), z, w
 
 
 @jax.custom_jvp
@@ -1159,10 +1308,10 @@ def _pow(x: AnyArrayLike, y: ScalarLike, /) -> AnyArray:
     return jnp.asarray(x) ** y
 
 
-@_pow.defjvp
+@ft.partial(_pow.defjvp, symbolic_zeros=True)
 def _pow_jvp(
     primals: tuple[AnyArrayLike, ScalarLike],
-    tangents: tuple[AnyArrayLike, ScalarLike],
+    tangents: tuple[AnyArrayLike | SymbolicZero, ScalarLike | SymbolicZero],
     /,
 ) -> tuple[AnyArray, AnyArray]:
     x, y = primals
@@ -1177,20 +1326,30 @@ def _pow_jvp(
     # d/dy x^y = log(x) x^y, which is 0 at x = 0 for y > 0; `log` of a safe
     # value there, as JAX does.
     dy = jnp.log(jnp.where(x == 0, 1.0, x)) * out
-    return out, dx * x_dot + dy * y_dot
+    # A zero tangent drops its term: dx overflows at tiny x (y x^(y-1)) where
+    # only y is differentiated, and inf * 0 would be nan.
+    out_dot = jnp.zeros_like(out)
+    if not isinstance(x_dot, SymbolicZero):
+        out_dot = out_dot + dx * x_dot
+    if not isinstance(y_dot, SymbolicZero):
+        out_dot = out_dot + dy * y_dot
+    return out, out_dot
 
 
 @ft.partial(_incomplete_beta_core.defjvp, symbolic_zeros=True)
 def _incomplete_beta_jvp(
     branch: int,
-    primals: tuple[ScalarLike, ScalarLike, AnyArray],
+    primals: tuple[ScalarLike, ScalarLike, AnyArray, AnyArray | None],
     tangents: tuple[
-        ScalarLike | SymbolicZero, ScalarLike | SymbolicZero, AnyArray | SymbolicZero
+        ScalarLike | SymbolicZero,
+        ScalarLike | SymbolicZero,
+        AnyArray | SymbolicZero,
+        AnyArray | SymbolicZero | None,
     ],
     /,
 ) -> tuple[AnyArray, AnyArray]:
-    a, b, z = primals
-    a_dot, b_dot, z_dot = tangents
+    a, b, z, w = primals
+    a_dot, b_dot, z_dot, w_dot = tangents
 
     # The a/b tangents are only needed when the parameters are themselves
     # differentiated; there is no cheap closed form, so fall back to autodiff of
@@ -1216,11 +1375,13 @@ def _incomplete_beta_jvp(
         # it differentiated the raw series -- many times the flops of a traced-b
         # second z-derivative -- and its z**a at z = 0, a = 2 is `0 * inf` by the fifth,
         # which jax 0.12 no longer pruned inside `_dispatch`'s `switch`: `nan`.
-        primal_out = _incomplete_beta_core(a, b, z, branch)
+        primal_out = _incomplete_beta_core(a, b, z, branch, w)
         tangent_out = jnp.zeros_like(primal_out)
     else:
         primal_out, tangent_out = jax.jvp(
-            jax.checkpoint(lambda aa, bb: _incomplete_beta_core.fun(aa, bb, z, branch)),
+            jax.checkpoint(
+                lambda aa, bb: _incomplete_beta_core.fun(aa, bb, z, branch, w)
+            ),
             (a, b),
             (
                 jnp.zeros_like(a) if a_zero else a_dot,
@@ -1229,20 +1390,32 @@ def _incomplete_beta_jvp(
         )
 
     # d/dz B(a, b, z) = z^(a-1) (1-z)^(b-1): the integrand at the endpoint.
-    if not isinstance(z_dot, SymbolicZero):
-        tangent_out = tangent_out + _integrand(a, b, z) * z_dot
+    # With the caller's `w`, the tangent of z is taken from z below z = 1/2 and
+    # as minus that of w above, as the value takes its digits; the two agree
+    # whenever w = 1 - z is differentiated with z.
+    z_zero = isinstance(z_dot, SymbolicZero)
+    w_zero = w is None or isinstance(w_dot, SymbolicZero)
+    if not (z_zero and w_zero):
+        if w is None:
+            dz = z_dot
+        else:
+            lower = z <= 0.5
+            dz = jnp.where(lower, 0.0 if z_zero else z_dot, 0.0 if w_zero else -w_dot)
+        tangent_out = tangent_out + _integrand(a, b, z, w) * dz
 
     return primal_out, tangent_out
 
 
-def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
+def _integrand(
+    a: ScalarLike, b: ScalarLike, z: AnyArrayLike, w: AnyArray | None, /
+) -> AnyArray:
     """``z^(a-1) (1-z)^(b-1)``, the z-derivative of ``B(a, b, z)``.
 
-    Concrete exponents keep the plain product of powers where it is safe. For a
-    traced ``a`` or ``b``, and where it is not, the two factors are formed apart
-    while each is in the float range (``z^(a-1)`` by `_pow`, ``(1-z)^(b-1)`` by
-    `_pow` above ``z = 1/2`` where ``1 - z`` is exact, by the exponential of
-    `_log1m` below it), and as one exponential,
+    Concrete exponents without ``w`` keep the plain product of powers where it
+    is safe. For a traced ``a`` or ``b``, a given ``w``, and where it is not, the
+    two factors are formed apart while each is in the float range (``z^(a-1)``
+    by `_pow`, ``(1-z)^(b-1)`` by `_pow` above ``z = 1/2`` where ``1 - z`` is
+    exact, by the exponential of `_log1m` below it), and as one exponential,
     ``exp((a-1) log z + (b-1) log(1-z))``, where one factor is out of it:
     formed apart, one factor underflowed and the other overflowed at large ``a``
     and very negative ``b``, and their product was ``0 * inf = nan`` where the
@@ -1255,12 +1428,16 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     not selected, so neither puts an ``inf`` under the other's mask. Half
     precision arrives already in float32 (`_half_up`): at float16 ``z = 0.95``,
     ``(1-z)^-4`` alone is past float16's range while the derivative is not.
+
+    With the caller's ``w``, ``z^(a-1)`` above ``z = 1/2`` is
+    ``exp((a-1) log z)`` with ``log z`` from ``w``: a power of ``z`` would carry
+    the rounding of ``z`` times ``a - 1``.
     """
     z = jnp.asarray(z)
-    # Concrete a and b keep the plain product of powers where it is safe, as
-    # its constant exponents XLA simplifies (to z * rsqrt(1 - z) at (2, 1.5)):
-    # the exponential costs several times the flops of that z-gradient. Safe
-    # means either
+    # Concrete a and b without w keep the plain product of powers where it is
+    # safe, as its constant exponents XLA simplifies (to z * rsqrt(1 - z) at
+    # (2, 1.5)): the exponential costs several times the flops of that
+    # z-gradient. Safe means either
     # exponents of one sign -- both factors <= 1, or both >= 1, so a factor
     # leaves the float range only where the product does too -- or exponents
     # too small for a factor to leave it where the other differs from 1: the
@@ -1269,16 +1446,21 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     # that small leaves it only below 2^-(nmant+1), where 1 - z is exactly 1. A
     # bound of log(max)/log 2 instead left (1-z)^-1023 at z = 0.502 to overflow
     # while z^1023 could not bring it back: inf where the derivative is 3583.
-    if not isinstance(a, jax.core.Tracer) and not isinstance(b, jax.core.Tracer):
+    if (
+        w is None
+        and not isinstance(a, jax.core.Tracer)
+        and not isinstance(b, jax.core.Tracer)
+    ):
         p, q = float(a) - 1.0, float(b) - 1.0
         info = jnp.finfo(z.dtype)
         small = info.maxexp / (info.nmant + 1)
         if p * q >= 0 or (abs(p) <= small and abs(q) <= small):
             return _pow(z, a - 1.0) * _pow(1.0 - z, b - 1.0)  # type: ignore[no-any-return]
-    end = (z == 0) | (z == 1)
+    end = (z == 0) | _is_one(z, w)
     inner_z = jnp.where(end, 0.5, z)
+    inner_w = 1.0 - inner_z if w is None else jnp.where(end, 0.5, w)
     p, q = jnp.where(end, 0.0, a - 1.0), jnp.where(end, 0.0, b - 1.0)
-    log_z, log_1mz = jnp.log(inner_z), _log1m(inner_z)
+    log_z, log_1mz = _logs(inner_z, None if w is None else inner_w)
     # Where both factors are in range, form them apart: the exponential spends
     # |log product| * eps on its round trip (23 eps at (3, -5, 0.99) with traced
     # b), the powers about one ulp each. `1 - z` is exact from 1/2 up; below it
@@ -1289,14 +1471,21 @@ def _integrand(a: ScalarLike, b: ScalarLike, z: AnyArrayLike, /) -> AnyArray:
     p_a, q_a = jnp.where(apart, p, 0.0), jnp.where(apart, q, 0.0)
     factor = jnp.where(
         upper,
-        _pow(jnp.where(upper, 1.0 - inner_z, 1.0), jnp.where(upper, q_a, 0.0)),
+        _pow(jnp.where(upper, inner_w, 1.0), jnp.where(upper, q_a, 0.0)),
         jnp.exp(jnp.where(upper, 0.0, q_a) * log_1mz),
     )
-    inner = jnp.where(
-        apart, _pow(inner_z, p_a) * factor, jnp.exp(p * log_z + q * log_1mz)
-    )
+    if w is None:
+        z_factor = _pow(inner_z, p_a)
+    else:
+        z_factor = jnp.where(
+            upper,
+            jnp.exp(jnp.where(upper, p_a, 0.0) * log_z),
+            _pow(jnp.where(upper, 0.5, inner_z), jnp.where(upper, 0.0, p_a)),
+        )
+    inner = jnp.where(apart, z_factor * factor, jnp.exp(p * log_z + q * log_1mz))
     end_z = jnp.where(end, z, 0.5)
+    end_w = 1.0 - end_z if w is None else jnp.where(end, w, 0.5)
     at_end = _pow(end_z, jnp.where(end, a - 1.0, 0.0)) * _pow(
-        1.0 - end_z, jnp.where(end, b - 1.0, 0.0)
+        end_w, jnp.where(end, b - 1.0, 0.0)
     )
     return jnp.where(end, at_end, inner)  # type: ignore[no-any-return]

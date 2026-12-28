@@ -154,6 +154,15 @@ def _sin_pi_half(n: AnyArray) -> AnyArray:
     return parity * jnp.sin(jnp.pi * (half - nearest))
 
 
+def _riemann(n: AnyArray) -> AnyArray:
+    """`jax.scipy.special.zeta` at ``q = 1``, with ``q`` strongly typed.
+
+    With ``n`` and ``q`` both weakly typed scalars, jax 0.12.2's derivative rule
+    raises a `TypeError` (``_lax_const`` turns an array into a scalar).
+    """
+    return _hurwitz_zeta(n, jnp.asarray(1.0, n.dtype))
+
+
 def _by_reflection(n: AnyArray) -> AnyArray:
     r""":math:`\zeta(n)` for negative `n`, via the functional equation.
 
@@ -183,7 +192,7 @@ def _by_reflection(n: AnyArray) -> AnyArray:
         # `_UNIT` up, so clamp to the range it can answer. The positive branch
         # has always done this; the reflection's own argument was missed, and
         # returned `nan` where SciPy gives `±inf`.
-        + jnp.log(_hurwitz_zeta(jnp.minimum(1.0 - n, _UNIT), 1.0))
+        + jnp.log(_riemann(jnp.minimum(1.0 - n, _UNIT)))
     )
     return jnp.sign(sine) * jnp.exp(log_magnitude)
 
@@ -346,7 +355,7 @@ def zeta(n: RealArrayLike, /) -> AnyArray:
         1.0,
         jnp.where(
             n_arr > 1.0,
-            _hurwitz_zeta(above, 1.0),
+            _riemann(above),
             jnp.where(
                 n_arr == 1.0,
                 jnp.inf,  # the pole, not a guard around one

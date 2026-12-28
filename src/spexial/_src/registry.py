@@ -628,8 +628,10 @@ _ROWS: Final = (
             "`jax.scipy.special.zeta` is the Hurwitz form and returns `nan` for "
             "negative arguments; `spexial` adds the negative integers via the "
             "functional equation. scipy raises `NotImplementedError` for the "
-            "Riemann form on JAX arrays. No closed form for zeta', so no "
-            "custom JVP."
+            "Riemann form on JAX arrays. jax 0.12.2's derivative rule raises a "
+            "`TypeError` when both arguments are weakly typed scalars, so "
+            "`spexial` passes `q = 1` strongly typed. No closed form for zeta', "
+            "so no custom JVP."
         ),
     ),
     Coverage(

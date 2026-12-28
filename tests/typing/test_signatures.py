@@ -91,11 +91,15 @@ def test_polylog_signature() -> None:
 
 
 def test_incomplete_beta_signature() -> None:
-    """`incomplete_beta(a, b, z, /)` takes three array-likes, returns an Array."""
+    """`incomplete_beta(a, b, z, /, *, one_minus_z=None)` returns an Array."""
     from_scalars: Out = sp.incomplete_beta(2.0, 1.5, 0.5)
     from_array: Out = sp.incomplete_beta(2.0, 1.5, jnp.asarray([0.1, 0.5]))
+    with_complement: Out = sp.incomplete_beta(
+        2.0, 1.5, jnp.asarray([0.1, 0.5]), one_minus_z=0.5
+    )
     assert from_scalars.shape == ()
     assert from_array.shape == (2,)
+    assert with_complement.shape == (2,)
 
 
 def test_gegenbauer_signatures() -> None:
