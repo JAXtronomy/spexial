@@ -2,7 +2,7 @@ default_stages: [pre-commit, pre-push]
 
 repos:
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: 9f3ec868c0429155a46b4819b625d47a8522a3d5 # v4.10.0
+    rev: 6f4a16cf29cd6b5b77ec0d83df5e4339a38595a1 # frozen: v4.21.3
     hooks:
       - id: commitizen
         additional_dependencies: [cz-conventional-gitmoji]
@@ -12,7 +12,7 @@ repos:
       - id: check-useless-excludes
 
   - repo: https://github.com/scientific-python/cookie
-    rev: 61489a7c52bc75d47a8b25fb633e0d7836b197ce # 2025.11.21
+    rev: 1589a99867d6cac494ac7545fe6a83108580a3ee # frozen: 2026.08.14
     hooks:
       - id: sp-repo-review
 
@@ -38,13 +38,13 @@ repos:
       - id: rst-inline-touching-normal
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0fe8648804a32455c690e0519c217f8cee6a48c6 # 0.36.0
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:
       - id: check-dependabot
       - id: check-github-workflows
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: d96cc7adddf7d15b77f99dbd5d20e037dfd1b29c # v0.14.9
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339 # frozen: v0.17.8
     hooks:
       # Run the linter
       - id: ruff-check
@@ -55,26 +55,26 @@ repos:
         types_or: [python, pyi, jupyter]
 
   - repo: https://github.com/adamchainz/blacken-docs
-    rev: fda77690955e9b63c6687d8806bafd56a526e45f # 1.20.0
+    rev: a4325452c78e8296e792485f8d447ead5d9f8f09 # frozen: 1.21.0
     hooks:
       - id: blacken-docs
         additional_dependencies: [black==23.*]
 
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: 14abee445aea04b39069c19b4bd54efff6775819 # v3.7.4
+    rev: 95bfc3e4fe1aaeb838617a6f0c949684b2b84e91 # frozen: v3.10.3
     hooks:
       - id: prettier
         types_or: [yaml, html, css, scss, javascript, json, markdown]
 
   - repo: https://github.com/codespell-project/codespell
-    rev: 63c8f8312b7559622c0d82815639671ae42132ac # v2.4.1
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8 # frozen: v2.4.3
     hooks:
       - id: codespell
         args: ["--toml", "pyproject.toml"]
         additional_dependencies: ["tomli"]
 
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: e90530d2cface051bb46cbd33f2362558e5ee9fb # 0.9.18
+    rev: 9c045ec19dc98040ec6b39dc18b1939e9640187a # frozen: 0.14.0
     hooks:
       - id: uv-lock
 
